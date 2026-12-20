@@ -1,0 +1,148 @@
+"""
+Silver layer: raw companyfacts JSON (Bronze) -> clean long-format rows in PostgreSQL.
+Run from repo root (venv active):  python -m pipelines.silver
+"""
+import json
+from datetime import date
+from pathlib import Path
+
+from backend.db import get_connection
+
+RAW_DIR = Path("pipelines/raw")
+YEARS_TO_KEEP = 6  # 5 years of ratios + 1 extra year, so we can compute 5 years of revenue growth
+
+COMPANIES = {
+    320193: "AAPL", 789019: "MSFT", 1652044: "GOOGL", 1018724: "AMZN", 1326801: "META",
+    1045810: "NVDA", 50863: "INTC", 1341439: "ORCL", 858877: "CSCO", 51143: "IBM",
+}
+
+# Our standard name -> SEC tags to try, in priority order
+CONCEPT_MAP = {
+    "revenue": [
+        "Revenues",
+        "RevenueFromContractWithCustomerExcludingAssessedTax",
+        "SalesRevenueNet",
+    ],
+    "net_income": ["NetIncomeLoss", "ProfitLoss"],
+    "total_assets": ["Assets"],
+    "total_liabilities": ["Liabilities"],
+    "equity": [
+        "StockholdersEquity",
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+    ],
+    "operating_cash_flow": [
+        "NetCashProvidedByUsedInOperatingActivities",
+        "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+    ],
+}
+
+# "Flow" = measured over a full year. The others are a snapshot on one date.
+FLOW_CONCEPTS = {"revenue", "net_income", "operating_cash_flow"}
+
+
+def is_full_year(row):
+    """True if the row covers roughly 12 months (350-380 days)."""
+    if "start" not in row:
+        return False
+    days = (date.fromisoformat(row["end"]) - date.fromisoformat(row["start"])).days
+    return 350 <= days <= 380
+
+
+def extract_tags(us_gaap, tags, is_flow):
+    """Return {fiscal_year: row}, trying each SEC tag in priority order."""
+    by_year = {}
+    for tag in tags:
+        rows = us_gaap.get(tag, {}).get("units", {}).get("USD", [])
+        for row in rows:
+            if row.get("form") != "10-K" or row.get("fp") != "FY":
+                continue
+            if is_flow and not is_full_year(row):
+                continue
+            fy = int(row["end"][:4])  # fiscal year = year of the period END date
+            if fy in by_year and by_year[fy]["tag"] != tag:
+                continue  # a higher-priority tag already gave us this year
+            if fy not in by_year or row["filed"] > by_year[fy]["filed"]:
+                by_year[fy] = {**row, "tag": tag}  # latest filing wins (restatements)
+    return by_year
+
+
+def derive_liabilities(us_gaap):
+    """Fallback: Liabilities = (Total liabilities and equity) - Total equity incl. minority interest."""
+    totals = extract_tags(us_gaap, ["LiabilitiesAndStockholdersEquity"], is_flow=False)
+    equity = extract_tags(us_gaap, [
+        "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+        "StockholdersEquity",
+    ], is_flow=False)
+    result = {}
+    for fy, total_row in totals.items():
+        if fy in equity:
+            eq_row = equity[fy]
+            result[fy] = {
+                **total_row,
+                "val": total_row["val"] - eq_row["val"],
+                "tag": f"derived: LiabilitiesAndStockholdersEquity - {eq_row['tag']}",
+            }
+    return result
+
+
+UPSERT_COMPANY = """
+    INSERT INTO companies (cik, ticker, name) VALUES (%s, %s, %s)
+    ON CONFLICT (cik) DO UPDATE SET ticker = EXCLUDED.ticker, name = EXCLUDED.name
+"""
+
+UPSERT_FACT = """
+    INSERT INTO financial_facts
+        (cik, concept, unit, fy, fp, value, form, filed, accession_number, source_tag)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    ON CONFLICT (cik, concept, fy, fp) DO UPDATE SET
+        value = EXCLUDED.value,
+        unit = EXCLUDED.unit,
+        form = EXCLUDED.form,
+        filed = EXCLUDED.filed,
+        accession_number = EXCLUDED.accession_number,
+        source_tag = EXCLUDED.source_tag
+"""
+
+
+def main():
+    files = sorted((RAW_DIR / "companyfacts").glob("CIK*.json"))
+    if not files:
+        print(f"No companyfacts files found in {RAW_DIR}. Run bronze first.")
+        return
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            for path in files:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                cik = int(data["cik"])
+                name = data["entityName"]
+                ticker = COMPANIES.get(cik, "")
+                cur.execute(UPSERT_COMPANY, (cik, ticker, name))
+
+                us_gaap = data["facts"].get("us-gaap", {})
+                count = 0
+                for concept, tags in CONCEPT_MAP.items():
+                    by_year = extract_tags(us_gaap, tags, concept in FLOW_CONCEPTS)
+                    if not by_year and concept == "total_liabilities":
+                        by_year = derive_liabilities(us_gaap)
+                        if by_year:
+                            print(f"  ~ {ticker}: total_liabilities derived (total L+E minus equity)")
+                    if not by_year:
+                        print(f"  ! {ticker}: no data found for {concept}")
+                        continue
+                    latest = max(by_year)
+                    for fy in sorted(by_year):
+                        if fy <= latest - YEARS_TO_KEEP:
+                            continue
+                        row = by_year[fy]
+                        cur.execute(UPSERT_FACT, (
+                            cik, concept, "USD", fy, "FY", row["val"],
+                            row["form"], row["filed"], row["accn"], row["tag"],
+                        ))
+                        count += 1
+                print(f"{ticker:6} {name}: {count} rows")
+    print("Silver done.")
+
+
+if __name__ == "__main__":
+    main()
