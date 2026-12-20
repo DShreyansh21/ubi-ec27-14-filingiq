@@ -96,3 +96,4 @@ CREATE TABLE agent_runs (
   trace       JSONB NOT NULL,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+    source_tag TEXT,
