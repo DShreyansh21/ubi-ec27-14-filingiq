@@ -1,12 +1,15 @@
 from fastapi import FastAPI
 
 from backend.db import get_connection
+from backend.routers import auth
+
 
 app = FastAPI(
     title="FilingIQ API",
     description="Backend API for FilingIQ: SEC filings, ratios, RAG and peer notes",
     version="1.0.0",
 )
+app.include_router(auth.router)
 
 
 @app.get("/")
