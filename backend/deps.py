@@ -32,3 +32,17 @@ def get_current_user(token: str = Depends(oauth2_scheme)) -> UserOut:
     if row is None:
         raise UNAUTHORIZED
     return UserOut(id=row[0], username=row[1], role=row[2])
+
+
+def require_role(*allowed_roles: str):
+    """Build a dependency that allows only the given roles (else 403)."""
+
+    def checker(user: UserOut = Depends(get_current_user)) -> UserOut:
+        if user.role not in allowed_roles:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Requires role: {', '.join(allowed_roles)}",
+            )
+        return user
+
+    return checker
