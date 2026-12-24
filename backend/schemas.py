@@ -33,4 +33,36 @@ class NotePage(BaseModel):
     total: int
     limit: int
     offset: int
-    
+
+class CompanyOut(BaseModel):
+    cik: int
+    ticker: str | None
+    name: str | None
+
+
+class RatioOut(BaseModel):
+    fy: int
+    net_margin: float | None
+    debt_to_equity: float | None
+    revenue_growth: float | None
+
+
+class CompanyRatios(CompanyOut):
+    ratios: list[RatioOut]
+
+
+class PeerRow(CompanyOut):
+    fy: int
+    net_margin: float | None
+    debt_to_equity: float | None
+    revenue_growth: float | None
+    net_margin_rank: int
+    growth_rank: int
+    leverage_rank: int
+
+
+class QualityCheckOut(BaseModel):
+    check_name: str
+    passed: bool
+    details: str | None
+    run_at: datetime   
