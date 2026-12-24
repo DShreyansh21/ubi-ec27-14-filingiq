@@ -1,0 +1,52 @@
+from backend.db import get_connection
+
+
+def _create(client, headers, title="pytest note"):
+    resp = client.post("/notes/draft", json={"title": title, "body": "test body"}, headers=headers)
+    assert resp.status_code == 201
+    return resp.json()["id"]
+
+
+def test_full_approval_workflow(client, analyst_headers, approver_headers):
+    note_id = _create(client, analyst_headers)
+
+    assert client.post(f"/notes/{note_id}/publish", headers=analyst_headers).status_code == 403
+    assert client.post(f"/notes/{note_id}/submit", headers=analyst_headers).status_code == 200
+
+    resp = client.post(f"/notes/{note_id}/publish", headers=approver_headers)
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "published"
+
+    assert client.post(f"/notes/{note_id}/publish", headers=approver_headers).status_code == 409
+
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT action FROM audit_log WHERE note_id = %s ORDER BY id", (note_id,))
+        actions = [r[0] for r in cur.fetchall()]
+    assert actions == ["create", "submit", "publish"]
+
+
+def test_reject(client, analyst_headers, approver_headers):
+    note_id = _create(client, analyst_headers)
+    client.post(f"/notes/{note_id}/submit", headers=analyst_headers)
+    resp = client.post(f"/notes/{note_id}/reject", headers=approver_headers)
+    assert resp.json()["status"] == "rejected"
+
+
+def test_cannot_publish_draft(client, analyst_headers, approver_headers):
+    note_id = _create(client, analyst_headers)
+    assert client.post(f"/notes/{note_id}/publish", headers=approver_headers).status_code == 409
+
+
+def test_missing_note(client, analyst_headers):
+    assert client.get("/notes/999999", headers=analyst_headers).status_code == 404
+
+
+def test_empty_title_rejected(client, analyst_headers):
+    resp = client.post("/notes/draft", json={"title": "", "body": "x"}, headers=analyst_headers)
+    assert resp.status_code == 422
+
+
+def test_pagination(client, analyst_headers):
+    data = client.get("/notes?limit=1&offset=0", headers=analyst_headers).json()
+    assert len(data["items"]) == 1
+    assert data["limit"] == 1
