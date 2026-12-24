@@ -1,7 +1,9 @@
 from fastapi import FastAPI
 
 from backend.db import get_connection
-from backend.routers import auth
+
+from backend.routers import analytics, auth, notes
+
 
 
 app = FastAPI(
@@ -10,6 +12,8 @@ app = FastAPI(
     version="1.0.0",
 )
 app.include_router(auth.router)
+app.include_router(notes.router)
+app.include_router(analytics.router)
 
 
 @app.get("/")
