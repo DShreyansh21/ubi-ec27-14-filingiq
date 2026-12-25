@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 
 from backend.db import get_connection
 from backend.logging_config import request_id_var, setup_logging
-from backend.routers import analytics, auth, notes
+from backend.routers import analytics, auth, chat, notes
 
 setup_logging()
 logger = logging.getLogger("filingiq")
@@ -21,6 +21,7 @@ app = FastAPI(
 app.include_router(auth.router)
 app.include_router(notes.router)
 app.include_router(analytics.router)
+app.include_router(chat.router)
 
 
 @app.middleware("http")
