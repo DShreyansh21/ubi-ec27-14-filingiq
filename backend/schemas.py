@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from pydantic import BaseModel, Field
+from typing import Literal
 
 
 class Token(BaseModel):
@@ -66,3 +67,27 @@ class QualityCheckOut(BaseModel):
     passed: bool
     details: str | None
     run_at: datetime   
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=3, max_length=1000)
+    ciks: list[int] | None = None
+    sections: list[Literal["1A", "7"]] | None = None
+    top_k: int = Field(5, ge=1, le=10)
+
+
+class Citation(BaseModel):
+    source_id: int
+    ticker: str
+    cik: int
+    fiscal_year: int
+    section: str
+    accession_number: str
+    chunk_index: int
+    score: float
+    url: str
+    snippet: str
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    grounded: bool
+    citations: list[Citation]
