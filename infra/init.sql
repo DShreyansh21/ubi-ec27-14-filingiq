@@ -20,6 +20,7 @@ CREATE TABLE financial_facts (
   form        TEXT,
   filed       DATE,
   accession_number TEXT,
+  source_tag  TEXT,  -- SEC XBRL tag (or 'derived: ...') this value came from
   UNIQUE (cik, concept, fy, fp)
 );
 CREATE INDEX idx_facts_cik_fy ON financial_facts (cik, fy);
@@ -96,4 +97,23 @@ CREATE TABLE agent_runs (
   trace       JSONB NOT NULL,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-    source_tag TEXT,
+CREATE INDEX idx_agent_runs_note ON agent_runs (note_id);
+CREATE INDEX idx_audit_note ON audit_log (note_id);
+
+-- Views read by the API. The Gold step also runs CREATE OR REPLACE on them;
+-- they exist here so the API returns empty lists (not errors) before the first pipeline run.
+CREATE VIEW annual_ratios AS
+SELECT c.ticker, c.name, r.cik, r.fy,
+       r.net_margin, r.debt_to_equity, r.revenue_growth
+FROM ratios r JOIN companies c USING (cik);
+
+CREATE VIEW peer_comparison AS
+WITH latest AS (
+    SELECT DISTINCT ON (cik) * FROM ratios ORDER BY cik, fy DESC
+)
+SELECT c.ticker, c.name, l.cik, l.fy,
+       l.net_margin, l.debt_to_equity, l.revenue_growth,
+       RANK() OVER (ORDER BY l.net_margin DESC NULLS LAST)     AS net_margin_rank,
+       RANK() OVER (ORDER BY l.revenue_growth DESC NULLS LAST) AS growth_rank,
+       RANK() OVER (ORDER BY l.debt_to_equity ASC NULLS LAST)  AS leverage_rank
+FROM latest l JOIN companies c USING (cik);
