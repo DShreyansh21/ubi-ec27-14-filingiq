@@ -1,4 +1,5 @@
 from fastapi import HTTPException, status
+from psycopg.rows import dict_row
 
 from backend.db import get_connection
 
@@ -77,14 +78,59 @@ def get_note(note_id: int) -> dict:
     return _to_dict(row)
 
 
-def list_notes(limit: int, offset: int) -> dict:
+def update_draft(note_id: int, title: str, body: str, user_id: int) -> dict:
+    """Edit a note. Only its author can edit, and only while it is still a draft."""
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM notes")
+            cur.execute("SELECT status, created_by FROM notes WHERE id = %s FOR UPDATE", (note_id,))
+            current = cur.fetchone()
+            if current is None:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Note not found")
+            if current[1] != user_id:
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the author can edit this note")
+            if current[0] != "draft":
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT, f"Note is '{current[0]}', only a draft can be edited"
+                )
+            cur.execute(
+                f"UPDATE notes SET title = %s, body = %s WHERE id = %s RETURNING {NOTE_COLUMNS}",
+                (title, body, note_id),
+            )
+            row = cur.fetchone()
+            _write_audit(cur, note_id, user_id, "edit", "draft", "draft")
+    return _to_dict(row)
+
+
+def get_audit(note_id: int) -> list[dict]:
+    get_note(note_id)  # 404 when the note does not exist
+    with get_connection() as conn:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(
+                """
+                SELECT a.action, u.username, a.old_status, a.new_status, a.created_at
+                FROM audit_log a JOIN users u ON u.id = a.user_id
+                WHERE a.note_id = %s ORDER BY a.id
+                """,
+                (note_id,),
+            )
+            return cur.fetchall()
+
+
+def list_notes(limit: int, offset: int, note_status: str | None = None) -> dict:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM notes WHERE (%(st)s::text IS NULL OR status = %(st)s)",
+                {"st": note_status},
+            )
             total = cur.fetchone()[0]
             cur.execute(
-                f"SELECT {NOTE_COLUMNS} FROM notes ORDER BY id DESC LIMIT %s OFFSET %s",
-                (limit, offset),
+                f"""
+                SELECT {NOTE_COLUMNS} FROM notes
+                WHERE (%(st)s::text IS NULL OR status = %(st)s)
+                ORDER BY id DESC LIMIT %(limit)s OFFSET %(offset)s
+                """,
+                {"st": note_status, "limit": limit, "offset": offset},
             )
             rows = cur.fetchall()
     return {"items": [_to_dict(r) for r in rows], "total": total, "limit": limit, "offset": offset}
