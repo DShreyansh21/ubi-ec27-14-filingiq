@@ -43,7 +43,7 @@ def test_llm_says_not_found(client, analyst_headers, fake_rag):
 
 
 def test_answer_without_citation_is_not_grounded(client, analyst_headers, fake_rag):
-    fake_rag.reply = "Suppliers are in Asia."
+    fake_rag.reply = "The company plans to open many new stores."
     assert ask(client, analyst_headers).json()["grounded"] is False
 
 
@@ -102,3 +102,50 @@ def test_call_llm_request(monkeypatch):
     assert sent["url"].endswith("/api/chat")
     assert sent["options"]["temperature"] == 0
     assert sent["timeout"] == 5
+
+
+def test_missing_citation_is_added_only_with_proof(client, analyst_headers, fake_rag):
+    fake_rag.chunks = [
+        make_chunk(content="Reality Labs investments will continue."),
+        make_chunk(content="Reality Labs loss from operations increased by $1.46 billion, or 8%, in 2025."),
+    ]
+    fake_rag.reply = "Reality Labs loss from operations increased by $1.46 billion. It will double by 2030."
+    data = ask(client, analyst_headers).json()
+    assert data["answer"].startswith("Reality Labs loss from operations increased by $1.46 billion. [2]")
+    assert data["answer"].endswith("It will double by 2030.")
+    assert [c["source_id"] for c in data["citations"]] == [2]
+
+
+def test_real_answer_survives_an_extra_not_found_sentence(client, analyst_headers, fake_rag):
+    fake_rag.reply = f"Most suppliers are located in Asia [1]. {rag_service.NOT_FOUND}"
+    data = ask(client, analyst_headers).json()
+    assert data["answer"] == "Most suppliers are located in Asia [1]."
+    assert data["grounded"] is True
+
+
+def test_repeated_paragraphs_are_dropped():
+    old = make_chunk(content="Our business depends on suppliers located in China, India and Japan today.")
+    new = make_chunk(content="Our business depends on suppliers located in China, India and Vietnam today.")
+    other = make_chunk(content="Revenue grew because customers bought more cloud services this year.")
+    assert rag_service.drop_duplicates([new, old, other]) == [new, other]
+
+
+def test_exact_words_beat_a_slightly_closer_vector(monkeypatch):
+    """Two passages with almost the same vector: the one with the asked words must win."""
+    near, far = "[1" + ",0" * 383 + "]", "[1,0.1" + ",0" * 382 + "]"
+    monkeypatch.setattr(rag_service, "embed_query", lambda text: near)
+    rows = [(9001, "Employees may leave us for other firms.", near),
+            (9002, "Traffic acquisition costs are paid to browser partners.", far)]
+    with get_connection() as conn, conn.cursor() as cur:
+        for index, content, vector in rows:
+            cur.execute(
+                "INSERT INTO filing_sections (cik, accession_number, fiscal_year, section, chunk_index, "
+                "content, embedding) VALUES (1652044, 'pytest', 1900, '7', %s, %s, %s::vector)",
+                (index, content, vector),
+            )
+    try:
+        found = rag_service.search_chunks("What are traffic acquisition costs?", fiscal_years=[1900])
+    finally:
+        with get_connection() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM filing_sections WHERE accession_number = 'pytest'")
+    assert [c["chunk_index"] for c in found] == [9002, 9001]
