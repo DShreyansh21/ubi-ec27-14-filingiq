@@ -1,0 +1,111 @@
+# Databricks notebook source
+# MAGIC %md
+# MAGIC # Silver: one clean row per company, concept and fiscal year
+# MAGIC Same rules as `pipelines/silver.py`: 10-K yearly values in USD, SEC tags in priority order,
+# MAGIC the latest filing wins, and missing liabilities are calculated with the source recorded.
+
+# COMMAND ----------
+
+dbutils.widgets.text("catalog", "workspace")
+dbutils.widgets.text("schema", "filingiq")
+db = f"{dbutils.widgets.get('catalog')}.{dbutils.widgets.get('schema')}"
+
+# COMMAND ----------
+
+from pyspark.sql import Window
+from pyspark.sql import functions as F
+
+YEARS_TO_KEEP = 6
+EQUITY = "StockholdersEquity"
+EQUITY_TOTAL = "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"
+
+# concept -> SEC tags, best first
+CONCEPT_MAP = {
+    "revenue": ["Revenues", "RevenueFromContractWithCustomerExcludingAssessedTax", "SalesRevenueNet"],
+    "net_income": ["NetIncomeLoss", "ProfitLoss"],
+    "total_assets": ["Assets"],
+    "total_liabilities": ["Liabilities"],
+    "equity": [EQUITY, EQUITY_TOTAL],
+    "operating_cash_flow": [
+        "NetCashProvidedByUsedInOperatingActivities",
+        "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+    ],
+    # Helpers, used only to calculate liabilities
+    "_total_l_and_e": ["LiabilitiesAndStockholdersEquity"],
+    "_equity_total": [EQUITY_TOTAL, EQUITY],
+}
+FLOW_CONCEPTS = ["revenue", "net_income", "operating_cash_flow"]
+
+mapping = spark.createDataFrame(
+    [(c, t, p) for c, tags in CONCEPT_MAP.items() for p, t in enumerate(tags)],
+    "concept string, tag string, priority int",
+)
+
+# COMMAND ----------
+
+fact = "struct<`start`:string,`end`:string,val:decimal(38,4),accn:string,fp:string,form:string,filed:string>"
+json_schema = (
+    "struct<entityName:string,facts:struct<`us-gaap`:map<string,struct<units:map<string,array<"
+    + fact + ">>>>>>"
+)
+
+parsed = spark.table(f"{db}.bronze_companyfacts").select(
+    "cik", F.from_json("raw_json", json_schema).alias("j")
+)
+companies = parsed.select("cik", F.col("j.entityName").alias("name"))
+
+yearly = (
+    parsed.select("cik", F.explode(F.col("j.facts").getField("us-gaap")).alias("tag", "body"))
+    .join(F.broadcast(mapping), "tag")
+    .select("cik", "concept", "tag", "priority", F.explode(F.col("body.units")["USD"]).alias("f"))
+    .select("cik", "concept", "tag", "priority", "f.*")
+    .where("form = '10-K' AND fp = 'FY'")
+    .withColumn("days", F.datediff(F.to_date("end"), F.to_date("start")))
+    .where(~F.col("concept").isin(FLOW_CONCEPTS) | F.col("days").between(350, 380))
+    .withColumn("fy", F.year(F.to_date("end")))
+)
+
+# Best tag first, then the most recent filing (a restated value replaces the old one)
+best = Window.partitionBy("cik", "concept", "fy").orderBy("priority", F.desc("filed"))
+picked = yearly.withColumn("rn", F.row_number().over(best)).where("rn = 1").select(
+    "cik", "concept", "fy", F.col("val").alias("value"), "form", F.to_date("filed").alias("filed"),
+    F.col("accn").alias("accession_number"), F.col("tag").alias("source_tag"),
+)
+
+# COMMAND ----------
+
+# Companies that never report total liabilities: liabilities = (liabilities + equity) - equity
+reported = picked.where("concept = 'total_liabilities'").select("cik").distinct()
+equity_total = picked.where("concept = '_equity_total'").select(
+    "cik", "fy", F.col("value").alias("equity_value"), F.col("source_tag").alias("equity_tag")
+)
+derived = (
+    picked.where("concept = '_total_l_and_e'")
+    .join(reported, "cik", "left_anti")
+    .join(equity_total, ["cik", "fy"])
+    .select(
+        "cik", F.lit("total_liabilities").alias("concept"), "fy",
+        (F.col("value") - F.col("equity_value")).cast("decimal(38,4)").alias("value"),
+        "form", "filed", "accession_number",
+        F.concat(F.lit("derived: LiabilitiesAndStockholdersEquity - "), "equity_tag").alias("source_tag"),
+    )
+)
+
+latest = Window.partitionBy("cik", "concept")
+silver = (
+    picked.where(~F.col("concept").startswith("_"))
+    .unionByName(derived)
+    .withColumn("latest_fy", F.max("fy").over(latest))
+    .where(F.col("fy") > F.col("latest_fy") - YEARS_TO_KEEP)
+    .drop("latest_fy")
+    .withColumn("unit", F.lit("USD"))
+)
+
+companies.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{db}.silver_companies")
+silver.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{db}.silver_financial_facts")
+
+# COMMAND ----------
+
+facts = spark.table(f"{db}.silver_financial_facts")
+assert facts.count() == facts.select("cik", "concept", "fy").distinct().count(), "Duplicate facts found"
+display(facts.groupBy("concept").agg(F.countDistinct("cik").alias("companies"), F.count("*").alias("rows")))
