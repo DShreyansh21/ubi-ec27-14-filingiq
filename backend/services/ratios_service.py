@@ -1,3 +1,6 @@
+import csv
+import io
+
 from fastapi import HTTPException, status
 from psycopg.rows import dict_row
 
@@ -47,3 +50,73 @@ def latest_quality_checks():
         ORDER BY check_name
         """
     )
+
+
+RATIO_DEFINITIONS = [
+    {
+        "key": "net_margin",
+        "name": "Net margin",
+        "formula": "net income / revenue",
+        "meaning": "Profit kept from each dollar of sales.",
+        "better": "higher",
+    },
+    {
+        "key": "debt_to_equity",
+        "name": "Debt to equity (liabilities / equity)",
+        "formula": "total liabilities / stockholders' equity",
+        "meaning": "How much the company relies on obligations compared with owners' money. "
+        "Uses total liabilities, not only borrowings.",
+        "better": "lower",
+    },
+    {
+        "key": "revenue_growth",
+        "name": "Revenue growth",
+        "formula": "(revenue - previous year revenue) / previous year revenue",
+        "meaning": "Change in sales compared with the previous fiscal year.",
+        "better": "higher",
+    },
+]
+
+
+def get_company_facts(cik: int):
+    get_company_ratios(cik)  # 404 when the company does not exist
+    return _fetch_all(
+        """
+        SELECT concept, fy, value, unit, source_tag, accession_number
+        FROM financial_facts WHERE cik = %s AND fp = 'FY' ORDER BY concept, fy
+        """,
+        (cik,),
+    )
+
+
+def concept_mapping():
+    """Which SEC tags feed each of our concepts, and for which companies."""
+    return _fetch_all(
+        """
+        SELECT f.concept, coalesce(f.source_tag, 'unknown') AS source_tag,
+               coalesce(f.source_tag LIKE 'derived%%', false) AS derived,
+               array_agg(DISTINCT c.ticker ORDER BY c.ticker) AS companies,
+               count(*) AS facts
+        FROM financial_facts f JOIN companies c USING (cik)
+        GROUP BY 1, 2, 3 ORDER BY 1, 5 DESC
+        """
+    )
+
+
+def ratios_csv(ciks: list[int] | None) -> str:
+    rows = _fetch_all(
+        """
+        SELECT ticker, name, cik, fy, net_margin, debt_to_equity, revenue_growth
+        FROM annual_ratios
+        WHERE (%(ciks)s::bigint[] IS NULL OR cik = ANY(%(ciks)s))
+        ORDER BY ticker, fy
+        """,
+        {"ciks": ciks},
+    )
+    out = io.StringIO()
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(
+        ["ticker", "name", "cik", "fiscal_year", "net_margin", "debt_to_equity", "revenue_growth"]
+    )
+    writer.writerows(row.values() for row in rows)
+    return out.getvalue()

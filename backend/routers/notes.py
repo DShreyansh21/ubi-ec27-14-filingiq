@@ -1,7 +1,9 @@
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query, status
 
 from backend.deps import get_current_user, require_role
-from backend.schemas import NoteCreate, NoteOut, NotePage, UserOut
+from backend.schemas import AuditOut, NoteCreate, NoteOut, NotePage, UserOut
 from backend.services import notes_service
 
 router = APIRouter(prefix="/notes", tags=["notes"])
@@ -37,11 +39,29 @@ def reject_note(note_id: int, user: UserOut = Depends(require_role("approver")))
 def list_notes(
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    note_status: Literal["draft", "pending_approval", "published", "rejected"] | None = Query(
+        None, alias="status"
+    ),
     user: UserOut = Depends(get_current_user),
 ):
-    return notes_service.list_notes(limit, offset)
+    return notes_service.list_notes(limit, offset, note_status)
 
 
 @router.get("/{note_id}", response_model=NoteOut)
 def get_note(note_id: int, user: UserOut = Depends(get_current_user)):
     return notes_service.get_note(note_id)
+
+
+@router.put("/{note_id}", response_model=NoteOut)
+def update_note(
+    note_id: int,
+    payload: NoteCreate,
+    user: UserOut = Depends(require_role("analyst", "approver")),
+):
+    return notes_service.update_draft(note_id, payload.title, payload.body, user.id)
+
+
+@router.get("/{note_id}/audit", response_model=list[AuditOut])
+def get_note_audit(note_id: int, user: UserOut = Depends(get_current_user)):
+    """Every status change of this note: who, what, when."""
+    return notes_service.get_audit(note_id)

@@ -50,3 +50,24 @@ def test_pagination(client, analyst_headers):
     data = client.get("/notes?limit=1&offset=0", headers=analyst_headers).json()
     assert len(data["items"]) == 1
     assert data["limit"] == 1
+
+
+def test_author_can_edit_draft_only(client, analyst_headers, approver_headers):
+    note_id = _create(client, analyst_headers)
+    new = {"title": "pytest edited", "body": "new body"}
+    assert client.put(f"/notes/{note_id}", json=new, headers=approver_headers).status_code == 403
+    assert client.put(f"/notes/{note_id}", json=new, headers=analyst_headers).json()["body"] == "new body"
+    client.post(f"/notes/{note_id}/submit", headers=analyst_headers)
+    assert client.put(f"/notes/{note_id}", json=new, headers=analyst_headers).status_code == 409
+    assert client.put("/notes/999999", json=new, headers=analyst_headers).status_code == 404
+
+    audit = client.get(f"/notes/{note_id}/audit", headers=analyst_headers).json()
+    assert [a["action"] for a in audit] == ["create", "edit", "submit"]
+
+
+def test_status_filter(client, analyst_headers):
+    _create(client, analyst_headers)
+    data = client.get("/notes?status=draft", headers=analyst_headers).json()
+    assert data["total"] >= 1
+    assert {n["status"] for n in data["items"]} == {"draft"}
+    assert client.get("/notes?status=oops", headers=analyst_headers).status_code == 422

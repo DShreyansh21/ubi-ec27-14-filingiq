@@ -11,7 +11,7 @@ load_dotenv()
 USER_AGENT = os.getenv("SEC_USER_AGENT")
 RAW_DIR = Path("pipelines/raw")
 
-# 10 peer companies: ticker -> CIK (EDGAR ki company ID)
+# 10 peer companies: ticker -> CIK (EDGAR company ID)
 COMPANIES = {
     "AAPL": 320193,
     "MSFT": 789019,
@@ -29,7 +29,7 @@ COMPANIES = {
 def fetch_json(url: str) -> dict:
     response = requests.get(url, headers={"User-Agent": USER_AGENT}, timeout=30)
     response.raise_for_status()
-    time.sleep(0.2)  # SEC limit: 10 requests/second se kam rakho
+    time.sleep(0.2)  # stay well under the SEC limit of 10 requests/second
     return response.json()
 
 
@@ -40,7 +40,7 @@ def save_json(data: dict, path: Path) -> None:
 
 def run_bronze(companies: dict = COMPANIES) -> None:
     if not USER_AGENT:
-        raise ValueError("SEC_USER_AGENT .env mein set karo")
+        raise ValueError("Set SEC_USER_AGENT in .env")
 
     for ticker, cik in companies.items():
         padded = f"{cik:010d}"  # 320193 -> 0000320193

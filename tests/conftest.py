@@ -4,7 +4,9 @@ import pytest
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 
+from backend.db import get_connection
 from backend.main import app
+from backend.services import rag_service
 
 load_dotenv()
 
@@ -12,6 +14,21 @@ load_dotenv()
 @pytest.fixture(scope="session")
 def client():
     return TestClient(app)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def remove_test_rows():
+    """Delete the notes, audit rows and agent runs that this test session created."""
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT (SELECT coalesce(max(id), 0) FROM notes), (SELECT coalesce(max(id), 0) FROM agent_runs)"
+        )
+        last_note, last_run = cur.fetchone()
+    yield
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("DELETE FROM agent_runs WHERE id > %s", (last_run,))
+        cur.execute("DELETE FROM audit_log WHERE note_id > %s", (last_note,))
+        cur.execute("DELETE FROM notes WHERE id > %s", (last_note,))
 
 
 def _login(client, username, password):
@@ -28,3 +45,38 @@ def analyst_headers(client):
 @pytest.fixture(scope="session")
 def approver_headers(client):
     return _login(client, "approver", os.environ["SEED_APPROVER_PASSWORD"])
+
+
+def make_chunk(cik=320193, ticker="AAPL", section="1A", score=0.7, content="Suppliers are in Asia."):
+    return {
+        "id": 1, "ticker": ticker, "cik": cik, "accession_number": "0000320193-25-000001",
+        "fiscal_year": 2025, "section": section, "chunk_index": 4, "content": content, "score": score,
+    }
+
+
+@pytest.fixture
+def fake_rag(monkeypatch):
+    """Replace the embedding search and the LLM, so tests need no model and no Ollama."""
+
+    class Fake:
+        chunks = [make_chunk()]
+        reply = "Suppliers are concentrated in Asia [1]."
+        searches: list = []
+        prompts: list = []
+
+    fake = Fake()
+    fake.searches, fake.prompts = [], []
+
+    def search(query, ciks=None, sections=None, fiscal_years=None, top_k=3):
+        fake.searches.append({"query": query, "ciks": ciks, "sections": sections, "top_k": top_k})
+        return fake.chunks
+
+    def llm(system, user, **kwargs):
+        fake.prompts.append(user)
+        if isinstance(fake.reply, Exception):
+            raise fake.reply
+        return fake.reply
+
+    monkeypatch.setattr(rag_service, "search_chunks", search)
+    monkeypatch.setattr(rag_service, "call_llm", llm)
+    return fake

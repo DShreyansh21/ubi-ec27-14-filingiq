@@ -50,3 +50,39 @@ def test_net_margin_matches_hand_calc(cik):
         )
         net_income, revenue, stored = cur.fetchone()
     assert abs(float(net_income) / float(revenue) - float(stored)) < 1e-9
+
+
+def test_csv_export(client, analyst_headers):
+    resp = client.get("/ratios/export?ciks=320193", headers=analyst_headers)
+    lines = resp.text.strip().split("\n")
+    assert "attachment" in resp.headers["content-disposition"]
+    assert lines[0].startswith("ticker,name,cik,fiscal_year")
+    assert len(lines) == 6
+    assert client.get("/ratios/export?ciks=x", headers=analyst_headers).status_code == 400
+
+
+def test_definitions_mapping_and_facts(client, analyst_headers):
+    keys = {d["key"] for d in client.get("/ratios/definitions", headers=analyst_headers).json()}
+    assert keys == {"net_margin", "debt_to_equity", "revenue_growth"}
+    concepts = {m["concept"] for m in client.get("/concepts/mapping", headers=analyst_headers).json()}
+    assert len(concepts) == 6
+    facts = client.get("/companies/320193/facts", headers=analyst_headers).json()
+    assert {f["concept"] for f in facts} == concepts
+
+
+def test_cors_and_request_id(client):
+    resp = client.get("/health", headers={"Origin": "http://localhost:5173"})
+    assert resp.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert resp.headers["x-request-id"]
+
+
+def test_unexpected_error_is_json_500(client, analyst_headers, monkeypatch):
+    def broken():
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr("backend.services.ratios_service.list_companies", broken)
+    headers = {**analyst_headers, "Origin": "http://localhost:5173", "X-Request-ID": "abc"}
+    resp = client.get("/companies", headers=headers)
+    assert resp.status_code == 500
+    assert resp.json() == {"error": "Internal server error", "request_id": "abc"}
+    assert resp.headers["access-control-allow-origin"] == "http://localhost:5173"
