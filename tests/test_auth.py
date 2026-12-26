@@ -31,7 +31,7 @@ def test_me_returns_role(client, analyst_headers, approver_headers):
 
 
 def test_forged_token_rejected(client):
-    fake = jwt.encode({"sub": "analyst", "role": "approver"}, "wrong-secret", algorithm="HS256")
+    fake = jwt.encode({"sub": "analyst", "role": "approver"}, "wrong-secret-" * 4, algorithm="HS256")
     resp = client.get("/auth/me", headers={"Authorization": f"Bearer {fake}"})
     assert resp.status_code == 401
 
