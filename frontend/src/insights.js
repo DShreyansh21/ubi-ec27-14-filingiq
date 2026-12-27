@@ -85,7 +85,7 @@ export function answer(view, rows) {
 }
 
 const words = (text) => new Set((text.toLowerCase().match(/[a-z0-9]+/g) || []).filter((w) => w.length > 3));
-const sentences = (text) => text.split(/(?<=[.!?;])\s+/);
+const sentences = (text) => text.split(/(?<=[.!?;])(?<!U\.S\.)(?<!Inc\.)\s+(?=[A-Z"“•])/);
 
 // Splits a passage into parts and marks the sentences closest to what the answer says about it.
 export function markPassage(passage, answer, sourceId) {

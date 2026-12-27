@@ -161,9 +161,9 @@ def test_grouped_citations_link_every_source(client, analyst_headers, fake_rag):
 
 
 @pytest.mark.parametrize("question, topic", [
-    ("Which peers mention interest rate risk?", "interest rate"),
-    ("What companies discuss supply chain in their risk factors?", "supply chain"),
-    ("Which of them disclose climate change risks?", "climate change"),
+    ("Which peers mention interest rate risk?", ("interest rate", "interest rate risk")),
+    ("What companies discuss supply chain in their risk factors?", ("supply chain", "supply chain")),
+    ("Which of them disclose climate change risks?", ("climate change", "climate change risks")),
     ("What supply chain risks does Apple disclose?", None),
     ("How did Cisco explain the margin decline?", None),
 ])
@@ -202,3 +202,21 @@ def test_peer_question_without_any_match(client, analyst_headers, monkeypatch):
     monkeypatch.setattr(rag_service, "embed_query", lambda text: "[1" + ",0" * 383 + "]")
     data = ask(client, analyst_headers, "Which peers mention purple submarine tickets?").json()
     assert data["answer"] == rag_service.NOT_FOUND
+
+
+@pytest.mark.parametrize("passage, expected", [
+    # The stem of "interest" must not match "International"
+    ("We have three segments: North America, International, and AWS. Changes in interest rates may "
+     "reduce our income and raise our costs.",
+     "Changes in interest rates may reduce our income and raise our costs."),
+    # "U.S." does not end a sentence, and a table row loses against a sentence
+    ("5.50% 2055 750 750 interest rate 5.35% 2064 1,000 1,000 Total 23,000. We are exposed to interest "
+     "rate risk in the U.S. Treasury market and abroad.",
+     "We are exposed to interest rate risk in the U.S. Treasury market and abroad."),
+])
+def test_quote_is_the_sentence_with_the_phrase(passage, expected):
+    assert rag_service.quote(passage, "interest rate", "interest rate risk")[1] == expected
+
+
+def test_no_quote_without_the_phrase():
+    assert rag_service.quote("Interest is payable. Exchange rates move.", "interest rate", "x")[1] == ""
