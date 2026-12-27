@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends, status
 
+from ai import agent_service
 from backend.deps import get_current_user, require_role
 from backend.schemas import AgentRunOut, PeerNoteRequest, PeerNoteResponse, UserOut
-from backend.services import agent_service
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 

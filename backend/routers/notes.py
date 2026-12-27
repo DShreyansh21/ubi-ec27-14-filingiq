@@ -42,9 +42,13 @@ def list_notes(
     note_status: Literal["draft", "pending_approval", "published", "rejected"] | None = Query(
         None, alias="status"
     ),
+    q: str | None = Query(None, max_length=100, description="Text in the title or body"),
+    author: str | None = Query(None, max_length=100, description="Username of the author"),
+    source: Literal["agent", "person"] | None = Query(None, description="Who wrote the note"),
     user: UserOut = Depends(get_current_user),
 ):
-    return notes_service.list_notes(limit, offset, note_status)
+    """Newest first. All filters can be combined."""
+    return notes_service.list_notes(limit, offset, note_status, q, author, source)
 
 
 @router.get("/{note_id}", response_model=NoteOut)

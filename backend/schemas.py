@@ -20,12 +20,35 @@ class NoteCreate(BaseModel):
     body: str = Field(min_length=1)
 
 
+class ErrorOut(BaseModel):
+    """Every error of this API has this shape."""
+
+    error: str = Field(description="Short code, for example not_found")
+    message: str = Field(description="Text for the user")
+    request_id: str = Field(description="Find the matching log lines with this ID")
+    details: list[str] = Field(default_factory=list, description="One entry per invalid field")
+
+
+class MessageOut(BaseModel):
+    message: str
+
+
+class HealthOut(BaseModel):
+    status: str
+
+
+class DbHealthOut(BaseModel):
+    database: str
+
+
 class NoteOut(BaseModel):
     id: int
     title: str
     body: str
     status: str
     created_by: int
+    author: str
+    by_agent: bool
     created_at: datetime
 
 
@@ -59,6 +82,10 @@ class RatioOut(BaseModel):
 
 class CompanyRatios(CompanyOut):
     ratios: list[RatioOut]
+
+
+class RatioHistoryRow(RatioOut):
+    cik: int
 
 
 class PeerRow(CompanyOut):
@@ -121,17 +148,19 @@ class Citation(BaseModel):
     score: float
     url: str
     snippet: str
+    passage: str
 
 
 class ChatResponse(BaseModel):
     answer: str
     grounded: bool
     citations: list[Citation]
+    mode: Literal["llm", "search"] = "llm"
 
 
 class PeerNoteRequest(BaseModel):
     ciks: list[int] = Field(min_length=2, max_length=10, description="Companies to compare")
-    focus: str = Field(min_length=3, max_length=300, description="Topic to look for in the filings")
+    focus: str = Field(min_length=3, max_length=300, description="What the note should be about")
     years: int = Field(3, ge=1, le=5)
 
 
@@ -141,6 +170,8 @@ class TraceStep(BaseModel):
     input: dict[str, Any]
     output: str
     status: Literal["ok", "error"]
+    chosen_by: Literal["model", "fallback"] | None = None
+    reason: str | None = None
     duration_ms: float
 
 
