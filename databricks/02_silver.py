@@ -109,3 +109,68 @@ silver.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{
 facts = spark.table(f"{db}.silver_financial_facts")
 assert facts.count() == facts.select("cik", "concept", "fy").distinct().count(), "Duplicate facts found"
 display(facts.groupBy("concept").agg(F.countDistinct("cik").alias("companies"), F.count("*").alias("rows")))
+
+# COMMAND ----------
+
+# MAGIC %md
+# MAGIC ## Filing sections
+# MAGIC Item 1A and Item 7 as clean text, with the same patterns as `pipelines/filings_extract.py`.
+
+# COMMAND ----------
+
+import html as html_lib
+import re
+
+MIN_CHARS = 2000  # shorter than this is a table of contents entry, not the section
+
+
+def loose(word):
+    """'risk' also matches 'R ISK', which small capitals produce."""
+    return r"\s*".join(word)
+
+
+SEP = r"[\s.\-–—:]*"
+ITEM = loose("item")
+PATTERNS = {
+    "1A": (
+        rf"{ITEM}\s*1\s*a{SEP}{loose('risk')}\s*{loose('factors')}",
+        rf"{ITEM}\s*1\s*b|{ITEM}\s*1\s*c|{ITEM}\s*2{SEP}{loose('properties')}",
+    ),
+    "7": (
+        rf"{ITEM}\s*7{SEP}{loose('management')}['’]?\s*s\s*{loose('discussion')}",
+        rf"{ITEM}\s*7\s*a|{ITEM}\s*8{SEP}{loose('financial')}\s*{loose('statements')}",
+    ),
+}
+
+
+def extract_sections(raw):
+    """Filing HTML -> list of (section, text). The longest match is the real section."""
+    text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", raw)
+    text = html_lib.unescape(re.sub(r"(?s)<[^>]+>", "\n", text)).replace("\xa0", " ")
+    text = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text))
+    found = []
+    for section, (start_pattern, end_pattern) in PATTERNS.items():
+        end_re, best = re.compile(end_pattern, re.IGNORECASE), ""
+        for start in re.finditer(start_pattern, text, re.IGNORECASE):
+            end = end_re.search(text, start.end())
+            if end and end.start() - start.start() > len(best):
+                best = text[start.start():end.start()].strip()
+        if len(best) >= MIN_CHARS:
+            found.append((section, best))
+    return found
+
+
+extract_udf = F.udf(extract_sections, "array<struct<section:string,content:string>>")
+
+sections = (
+    spark.table(f"{db}.bronze_filings")
+    .withColumn("s", F.explode(extract_udf("raw_html")))
+    .select("cik", "ticker", "fiscal_year", "accession_number", "url", "s.section", "s.content")
+    .withColumn("characters", F.length("content"))
+)
+sections.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{db}.silver_filing_sections")
+display(
+    spark.table(f"{db}.silver_filing_sections")
+    .select("ticker", "fiscal_year", "section", "characters")
+    .orderBy("ticker", "fiscal_year", "section")
+)
