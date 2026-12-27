@@ -7,6 +7,9 @@ import "@fontsource/ibm-plex-sans/600.css";
 import App from "./App";
 import { AuthProvider } from "./auth";
 import "./styles.css";
+import { applyTheme, loadTheme } from "./theme";
+
+applyTheme(loadTheme());
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>

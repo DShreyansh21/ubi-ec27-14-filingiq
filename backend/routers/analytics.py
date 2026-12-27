@@ -9,6 +9,7 @@ from backend.schemas import (
     PeerRow,
     QualityCheckOut,
     RatioDefinition,
+    RatioHistoryRow,
 )
 from backend.services import ratios_service
 
@@ -52,12 +53,22 @@ def company_facts(cik: int):
     return ratios_service.get_company_facts(cik)
 
 
+@router.get("/ratios", response_model=list[RatioHistoryRow])
+def ratio_history():
+    """All ratio years of all companies."""
+    return ratios_service.ratio_history()
+
+
 @router.get("/ratios/definitions", response_model=list[RatioDefinition])
 def ratio_definitions():
     return ratios_service.RATIO_DEFINITIONS
 
 
-@router.get("/ratios/export")
+@router.get(
+    "/ratios/export",
+    response_class=Response,
+    responses={200: {"content": {"text/csv": {"schema": {"type": "string"}}}, "description": "CSV file"}},
+)
 def export_ratios(ciks: str | None = Query(None, description="Comma-separated CIKs")):
     """All ratio years as a CSV download."""
     return Response(

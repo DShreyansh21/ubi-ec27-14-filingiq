@@ -18,18 +18,15 @@ export class ApiError extends Error {
   }
 }
 
+// Every backend error looks like { error, message, request_id, details }.
 async function errorMessage(response) {
   try {
-    const data = await response.json();
-    if (typeof data.detail === "string") return data.detail;
-    if (Array.isArray(data.detail)) {
-      return data.detail.map((d) => `${d.loc.at(-1)}: ${d.msg}`).join("; ");
-    }
-    if (data.request_id) return `Something went wrong on the server. Request ID: ${data.request_id}`;
+    const { message, details = [], request_id: id } = await response.json();
+    if (details.length) return `${message}: ${details.join("; ")}`;
+    return response.status >= 500 ? `${message}. Request ID: ${id}` : message;
   } catch {
-    // not JSON
+    return `Request failed (${response.status})`; // not from our API, for example a proxy page
   }
-  return `Request failed (${response.status})`;
 }
 
 async function send(path, options = {}) {

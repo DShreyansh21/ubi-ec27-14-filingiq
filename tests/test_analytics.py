@@ -52,6 +52,13 @@ def test_net_margin_matches_hand_calc(cik):
     assert abs(float(net_income) / float(revenue) - float(stored)) < 1e-9
 
 
+def test_ratio_history(client, analyst_headers):
+    rows = client.get("/ratios", headers=analyst_headers).json()
+    assert len(rows) == 50
+    apple = [r["fy"] for r in rows if r["cik"] == 320193]
+    assert apple == sorted(apple) and len(apple) == 5
+
+
 def test_csv_export(client, analyst_headers):
     resp = client.get("/ratios/export?ciks=320193", headers=analyst_headers)
     lines = resp.text.strip().split("\n")
@@ -84,5 +91,8 @@ def test_unexpected_error_is_json_500(client, analyst_headers, monkeypatch):
     headers = {**analyst_headers, "Origin": "http://localhost:5173", "X-Request-ID": "abc"}
     resp = client.get("/companies", headers=headers)
     assert resp.status_code == 500
-    assert resp.json() == {"error": "Internal server error", "request_id": "abc"}
+    assert resp.json() == {
+        "error": "server_error", "message": "Something went wrong on the server",
+        "request_id": "abc", "details": [],
+    }
     assert resp.headers["access-control-allow-origin"] == "http://localhost:5173"

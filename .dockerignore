@@ -9,3 +9,6 @@ docs
 tests
 databricks
 pipelines/raw
+pipelines/lake
+pipelines/sample
+ai/eval

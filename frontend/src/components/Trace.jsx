@@ -2,8 +2,7 @@ const TOOL_LABELS = {
   get_ratios: "Read ratios from the database",
   compute_rank: "Rank the companies",
   search_filings: "Search the 10-K text",
-  write_note: "Write the commentary (LLM)",
-  save_note_draft: "Save as draft",
+  save_note_draft: "Write the note and save it as a draft",
 };
 
 function pretty(text) {
@@ -24,13 +23,19 @@ export default function Trace({ steps }) {
           <details>
             <summary>
               <span className="trace-name">
-                {TOOL_LABELS[s.tool] || s.tool} <code>{s.tool}</code>
+                {TOOL_LABELS[s.tool] || s.tool} <code>{s.input.metric || s.input.query || s.tool}</code>
               </span>
               <span className={s.status === "ok" ? "tag good" : "tag bad"}>
                 {s.status === "ok" ? "Done" : "Failed"}
               </span>
               <span className="muted">{duration(s.duration_ms)}</span>
             </summary>
+            {s.reason && (
+              <p className="small">
+                <strong>{s.chosen_by === "model" ? "Why the model chose this:" : "Chosen by the safety rule:"}</strong>{" "}
+                {s.reason}
+              </p>
+            )}
             <h4>Input</h4>
             <pre>{JSON.stringify(s.input, null, 2)}</pre>
             <h4>Output</h4>

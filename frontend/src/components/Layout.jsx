@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../auth";
+import { applyTheme, loadTheme } from "../theme";
 
 const LINKS = [
-  { to: "/", label: "Dashboard" },
+  { to: "/", label: "Compare" },
   { to: "/assistant", label: "Assistant" },
   { to: "/notes/new", label: "New note", role: "analyst" },
   { to: "/approvals", label: "Approvals", role: "approver" },
@@ -15,6 +16,13 @@ const LINKS = [
 export default function Layout() {
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
+  const [theme, setTheme] = useState(loadTheme);
+
+  function switchTheme() {
+    const next = theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+    setTheme(next);
+  }
   return (
     <div className="app">
       <header className="topbar">
@@ -35,9 +43,13 @@ export default function Layout() {
             </NavLink>
           ))}
           <div className="account">
-            <span>
-              {user.username} ({user.role})
+            <span className="who">
+              {user.username}
+              {user.role !== user.username && <span className="muted small">{user.role}</span>}
             </span>
+            <button type="button" className="link-button" onClick={switchTheme}>
+              {theme === "dark" ? "Light mode" : "Dark mode"}
+            </button>
             <button type="button" className="link-button" onClick={logout}>
               Sign out
             </button>

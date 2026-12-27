@@ -1,11 +1,11 @@
 import pytest
 import requests
 
+from ai import agent_service
 from backend.db import get_connection
-from backend.services import agent_service
 
 BODY = {"ciks": [320193, 789019, 1652044], "focus": "AI investment and competition risks"}
-STEPS = ["get_ratios", "compute_rank", "search_filings", "write_note", "save_note_draft"]
+STEPS = ["get_ratios", "compute_rank", "search_filings", "save_note_draft"]
 
 
 def last_trace():
@@ -27,7 +27,8 @@ def test_agent_creates_draft_with_trace(client, analyst_headers, fake_rag):
     assert "**AAPL:** Suppliers are concentrated in Asia. [1]" in note["body"]
     assert "## Sources\n[1] AAPL FY2025 10-K Item 1A, passage 5" in note["body"]
     assert [t["tool"] for t in trace] == STEPS
-    assert all(t["status"] == "ok" for t in trace)
+    assert all(t["status"] == "ok" and t["chosen_by"] == "model" for t in trace)
+    assert note["by_agent"] is True
 
     saved = client.get(f"/agent/runs/{note['id']}", headers=analyst_headers).json()
     assert saved["trace"] == trace
@@ -42,18 +43,97 @@ def test_agent_note_needs_approver(client, analyst_headers, approver_headers, fa
     assert client.post(f"/notes/{note_id}/publish", headers=approver_headers).status_code == 200
 
 
-def test_llm_down_gives_503_and_keeps_trace(client, analyst_headers, fake_rag):
-    fake_rag.reply = requests.ConnectionError("refused")
-    assert client.post("/agent/peer-note", json=BODY, headers=analyst_headers).status_code == 503
+def run(client, headers):
+    return client.post("/agent/peer-note", json=BODY, headers=headers)
+
+
+def tools(resp):
+    return [(t["tool"], t["chosen_by"]) for t in resp.json()["trace"]]
+
+
+def test_model_decides_order_and_arguments(client, analyst_headers, fake_rag):
+    """Another plan from the model gives another run: search first and twice, rank only leverage."""
+    fake_rag.plan = [("search_filings", "debt covenants"), ("get_ratios", ""),
+                     ("search_filings", "borrowing"), ("compute_rank", "debt_to_equity"),
+                     ("save_note_draft", "")]
+    resp = run(client, analyst_headers)
+    trace = resp.json()["trace"]
+    assert [t["tool"] for t in trace] == [
+        "search_filings", "get_ratios", "search_filings", "compute_rank", "save_note_draft"]
+    assert trace[0]["input"]["query"] == "debt covenants"
+    assert trace[3]["input"] == {"metric": "debt_to_equity"}
+    assert "Net margin: 1." not in resp.json()["note"]["body"]
+
+
+def test_model_is_only_offered_tools_that_make_sense(client, analyst_headers, fake_rag):
+    run(client, analyst_headers)
+    assert fake_rag.offered == [
+        ["get_ratios", "search_filings"],
+        ["compute_rank", "search_filings"],
+        ["compute_rank", "search_filings"],
+        ["compute_rank", "search_filings", "save_note_draft"],
+    ]
+
+
+@pytest.mark.parametrize("bad", ["not json", '{"tool": "publish_note", "argument": ""}', "[]"])
+def test_unusable_choice_falls_back_and_is_marked(client, analyst_headers, fake_rag, bad):
+    fake_rag.plan = [bad, *fake_rag.plan[1:]]
+    resp = run(client, analyst_headers)
+    assert resp.status_code == 201
+    assert tools(resp)[0] == ("get_ratios", "fallback")
+
+
+def test_tool_error_is_reported_to_the_model(client, analyst_headers, fake_rag, monkeypatch):
+    real, calls = agent_service.search_filings, []
+
+    def flaky(query, ciks):
+        calls.append(query)
+        if len(calls) == 1:
+            raise RuntimeError("database busy")
+        return real(query, ciks)
+
+    monkeypatch.setattr(agent_service, "search_filings", flaky)
+    fake_rag.plan.insert(3, ("search_filings", "AI competition"))
+    resp = run(client, analyst_headers)
+    assert resp.status_code == 201
+    assert [t["status"] for t in resp.json()["trace"]] == ["ok", "ok", "error", "ok", "ok"]
+
+
+def test_tool_that_keeps_failing_stops_the_run(client, analyst_headers, fake_rag, monkeypatch):
+    def broken(ciks, years):
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(agent_service, "get_ratios", broken)
+    fake_rag.plan = [("get_ratios", "")] * 5
+    resp = run(client, analyst_headers)
+    assert resp.status_code == 502
+    assert resp.json()["error"] == "agent_failed"
+
+
+def test_steps_run_out_only_after_the_note_is_saved(client, analyst_headers, fake_rag):
+    """A model that never wants to save is forced to finish inside the step limit."""
+    fake_rag.plan = [("get_ratios", ""), ("search_filings", "a"), ("search_filings", "b"),
+                     *[("compute_rank", m) for m in agent_service.METRICS], ("save_note_draft", "")]
+    resp = run(client, analyst_headers)
+    assert resp.status_code == 201
+    assert len(resp.json()["trace"]) <= agent_service.MAX_STEPS
+
+
+def test_llm_down_gives_503_and_keeps_trace(client, analyst_headers, fake_rag, monkeypatch):
+    def broken(*args):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(agent_service, "summarise_company", broken)
+    assert run(client, analyst_headers).status_code == 503
     note_id, trace = last_trace()
     assert note_id is None
-    assert (trace[-1]["tool"], trace[-1]["status"]) == ("write_note", "error")
+    assert (trace[-1]["tool"], trace[-1]["status"]) == ("save_note_draft", "error")
 
 
-@pytest.mark.parametrize("limit", ["MAX_STEPS", "TIMEOUT_SECONDS"])
-def test_limits_give_504(client, analyst_headers, fake_rag, monkeypatch, limit):
-    monkeypatch.setattr(agent_service, limit, 2 if limit == "MAX_STEPS" else 0)
-    assert client.post("/agent/peer-note", json=BODY, headers=analyst_headers).status_code == 504
+@pytest.mark.parametrize("limit, value", [("MAX_STEPS", 0), ("TIMEOUT_SECONDS", 0)])
+def test_limits_give_504(client, analyst_headers, fake_rag, monkeypatch, limit, value):
+    monkeypatch.setattr(agent_service, limit, value)
+    assert run(client, analyst_headers).status_code == 504
 
 
 def test_unknown_company(client, analyst_headers, fake_rag):
@@ -79,6 +159,15 @@ def test_compute_rank_directions():
     assert [r["ticker"] for r in agent_service.compute_rank("net_margin", peers)] == ["B", "A"]
     assert [r["ticker"] for r in agent_service.compute_rank("debt_to_equity", peers)] == ["B", "A"]
     assert agent_service.compute_rank("revenue_growth", peers) == []
+
+
+def test_search_results_are_merged_and_numbered():
+    def found(label, score, ticker="AAPL"):
+        return {"label": label, "score": score, "ticker": ticker}
+
+    old = [found("a", 0.5), found("b", 0.4)]
+    merged = agent_service.merge_sources(old, [found("a", 0.5), found("c", 0.9), found("d", 0.3, "MSFT")])
+    assert [(s["source_id"], s["label"]) for s in merged] == [(1, "c"), (2, "a"), (3, "d")]
 
 
 def source(source_id, ticker="AAPL", text="Revenue grew 12.5% on AI demand."):

@@ -5,11 +5,12 @@ import uuid
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 
+from backend import errors
 from backend.db import get_connection
 from backend.logging_config import request_id_var, setup_logging
 from backend.routers import agent, analytics, auth, chat, notes
+from backend.schemas import DbHealthOut, HealthOut, MessageOut
 
 setup_logging()
 logger = logging.getLogger("filingiq")
@@ -20,6 +21,7 @@ app = FastAPI(
     title="FilingIQ API",
     description="Backend API for FilingIQ: SEC filings, ratios, RAG and peer notes",
     version="1.0.0",
+    responses=errors.ERROR_RESPONSES,
 )
 
 app.include_router(auth.router)
@@ -38,7 +40,7 @@ async def request_context(request: Request, call_next):
         response = await call_next(request)
     except Exception as exc:
         # Handled here (not outside the CORS layer), so the browser can read the error.
-        response = await unhandled_error(request, exc)
+        response = await errors.unexpected_error(request, exc)
     response.headers["X-Request-ID"] = request_id
     logger.info(
         "request",
@@ -64,30 +66,22 @@ app.add_middleware(
 )
 
 
-@app.exception_handler(Exception)
-async def unhandled_error(request: Request, exc: Exception):
-    logger.exception("unhandled error")
-    request_id = request_id_var.get()
-    return JSONResponse(
-        status_code=500,
-        content={"error": "Internal server error", "request_id": request_id},
-        headers={"X-Request-ID": request_id},
-    )
+errors.register(app)
 
 
-@app.get("/")
+@app.get("/", response_model=MessageOut, tags=["system"])
 def root():
     return {"message": "FilingIQ API is running"}
 
 
-@app.get("/health")
+@app.get("/health", response_model=HealthOut, tags=["system"])
 def health_check():
     return {"status": "healthy"}
 
 
-@app.get("/db-health")
+@app.get("/db-health", response_model=DbHealthOut, tags=["system"])
 def db_health():
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute("SELECT 1")
-            return {"database": "ok", "result": cur.fetchone()[0]}
+            return {"database": "ok"}

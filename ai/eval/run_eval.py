@@ -19,7 +19,7 @@ import json
 import time
 from pathlib import Path
 
-from backend.services import rag_service
+from ai import rag_service
 
 QUESTIONS = Path(__file__).with_name("questions.json")
 REPORT = Path("docs/rag_eval_results.md")

@@ -1,5 +1,5 @@
 from ai.eval.run_eval import score
-from backend.services.rag_service import NOT_FOUND
+from ai.rag_service import NOT_FOUND
 
 ANSWERABLE = {"ticker": "AAPL", "sections": ["1A"]}
 UNANSWERABLE = {"ticker": None, "sections": []}

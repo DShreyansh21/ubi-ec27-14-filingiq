@@ -7,14 +7,10 @@ from datetime import date
 from pathlib import Path
 
 from backend.db import get_connection
+from backend.reference import TICKER_BY_CIK
+from pipelines import config
 
 RAW_DIR = Path("pipelines/raw")
-YEARS_TO_KEEP = 6  # 5 years of ratios + 1 extra year, so we can compute 5 years of revenue growth
-
-COMPANIES = {
-    320193: "AAPL", 789019: "MSFT", 1652044: "GOOGL", 1018724: "AMZN", 1326801: "META",
-    1045810: "NVDA", 50863: "INTC", 1341439: "ORCL", 858877: "CSCO", 51143: "IBM",
-}
 
 # Our standard name -> SEC tags to try, in priority order
 CONCEPT_MAP = {
@@ -85,6 +81,15 @@ def derive_liabilities(us_gaap):
     return result
 
 
+def years_to_keep(by_year) -> list[int]:
+    """The latest years up to PIPELINE_TO_YEAR, plus one older year that is the base for growth."""
+    last = config.to_year()
+    years = sorted(fy for fy in by_year if last is None or fy <= last)
+    if not years:
+        return []
+    return [fy for fy in years if fy > years[-1] - (config.ratio_years() + 1)]
+
+
 UPSERT_COMPANY = """
     INSERT INTO companies (cik, ticker, name) VALUES (%s, %s, %s)
     ON CONFLICT (cik) DO UPDATE SET ticker = EXCLUDED.ticker, name = EXCLUDED.name
@@ -105,7 +110,8 @@ UPSERT_FACT = """
 
 
 def main():
-    files = sorted((RAW_DIR / "companyfacts").glob("CIK*.json"))
+    selected = [RAW_DIR / "companyfacts" / f"CIK{cik:010d}.json" for cik in config.companies().values()]
+    files = [path for path in selected if path.exists()]
     if not files:
         print(f"No companyfacts files found in {RAW_DIR}. Run bronze first.")
         return
@@ -116,7 +122,7 @@ def main():
                 data = json.loads(path.read_text(encoding="utf-8"))
                 cik = int(data["cik"])
                 name = data["entityName"]
-                ticker = COMPANIES.get(cik, "")
+                ticker = TICKER_BY_CIK[cik]
                 cur.execute(UPSERT_COMPANY, (cik, ticker, name))
 
                 us_gaap = data["facts"].get("us-gaap", {})
@@ -127,13 +133,10 @@ def main():
                         by_year = derive_liabilities(us_gaap)
                         if by_year:
                             print(f"  ~ {ticker}: total_liabilities derived (total L+E minus equity)")
-                    if not by_year:
+                    if not years_to_keep(by_year):
                         print(f"  ! {ticker}: no data found for {concept}")
                         continue
-                    latest = max(by_year)
-                    for fy in sorted(by_year):
-                        if fy <= latest - YEARS_TO_KEEP:
-                            continue
+                    for fy in years_to_keep(by_year):
                         row = by_year[fy]
                         cur.execute(UPSERT_FACT, (
                             cik, concept, "USD", fy, "FY", row["val"],

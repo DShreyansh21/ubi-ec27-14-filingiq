@@ -10,6 +10,7 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
 
 COPY backend backend
+COPY ai ai
 RUN useradd --create-home app && chmod -R a+rX /opt/hf
 USER app
 ENV HF_HUB_OFFLINE=1

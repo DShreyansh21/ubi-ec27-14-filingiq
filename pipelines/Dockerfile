@@ -10,6 +10,9 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 # Store the embedding model in the image, so the first question does not download it.
 RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('all-MiniLM-L6-v2')"
 
+COPY pipelines/requirements.txt pipelines/requirements.txt
+RUN pip install --no-cache-dir -r pipelines/requirements.txt
+
 COPY backend backend
 COPY pipelines pipelines
 ENV HF_HUB_OFFLINE=1

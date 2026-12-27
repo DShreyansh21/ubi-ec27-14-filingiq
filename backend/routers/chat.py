@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends
 
+from ai import rag_service
 from backend.deps import get_current_user
 from backend.schemas import ChatRequest, ChatResponse
-from backend.services import rag_service
 
 router = APIRouter(tags=["chat"], dependencies=[Depends(get_current_user)])
 

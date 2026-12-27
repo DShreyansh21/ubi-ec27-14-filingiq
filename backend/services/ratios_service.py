@@ -32,6 +32,13 @@ def get_company_ratios(cik: int):
     return {**company[0], "ratios": ratios}
 
 
+def ratio_history():
+    """Every ratio year of every company, in one query for the dashboard."""
+    return _fetch_all(
+        "SELECT cik, fy, net_margin, debt_to_equity, revenue_growth FROM ratios ORDER BY cik, fy"
+    )
+
+
 def compare_peers(ciks: list[int] | None):
     if ciks:
         return _fetch_all(

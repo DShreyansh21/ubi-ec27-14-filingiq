@@ -1,4 +1,4 @@
-"""Create the two demo users (analyst, approver).
+"""Create the two demo users (analyst, approver) and the list of companies.
 Run from repo root: python -m backend.seed
 Safe to run many times (idempotent)."""
 import os
@@ -6,6 +6,7 @@ import os
 from dotenv import load_dotenv
 
 from backend.db import get_connection
+from backend.reference import COMPANIES
 from backend.security import hash_password
 
 load_dotenv()
@@ -35,6 +36,12 @@ def main():
                     (username, hash_password(password), role),
                 )
                 print(f"Seeded user: {username} ({role})")
+            for ticker, (cik, name, _) in COMPANIES.items():
+                cur.execute(
+                    "INSERT INTO companies (cik, ticker, name) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                    (cik, ticker, name),
+                )
+            print(f"Seeded {len(COMPANIES)} companies")
     print("Done.")
 
 

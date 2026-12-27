@@ -5,9 +5,6 @@ extend-exclude = ["databricks"]
 [tool.ruff.lint]
 select = ["E", "F", "W", "I"]
 
-[tool.pyright]
-ignore = ["databricks"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov=backend --cov-report=term-missing"
+addopts = "--cov=backend --cov=ai --cov-report=term-missing"

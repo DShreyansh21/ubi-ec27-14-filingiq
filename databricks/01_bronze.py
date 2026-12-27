@@ -34,5 +34,26 @@ for source in ("companyfacts", "submissions"):
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## 10-K documents
+# MAGIC Raw filing HTML, one row per document. Needs the `filings` folder from `pipelines/raw/`
+# MAGIC (the `.htm` files and `manifest.json`) in the volume.
+
+# COMMAND ----------
+
+manifest = spark.read.option("multiLine", True).json(f"{volume}/filings/manifest.json").select(
+    "cik", "ticker", "fiscal_year", "accession_number", "url", F.col("file").alias("file_name")
+)
+html = spark.read.text(f"{volume}/filings/*.htm", wholetext=True).select(
+    F.col("_metadata.file_name").alias("file_name"),
+    F.current_timestamp().alias("ingested_at"),
+    F.col("value").alias("raw_html"),
+)
+table = f"{catalog}.{schema}.bronze_filings"
+manifest.join(html, "file_name").write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+print(table, spark.table(table).count(), "rows")
+
+# COMMAND ----------
+
 files = spark.table(f"{catalog}.{schema}.bronze_companyfacts").count()
 assert files == 10, f"Expected 10 companyfacts files, found {files}"
