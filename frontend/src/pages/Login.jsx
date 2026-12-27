@@ -22,9 +22,13 @@ export default function Login() {
 
   return (
     <main className="login">
+      <div className="pitch">
+        <p className="brand">FilingIQ</p>
+        <h1>Which tech giant is actually making money?</h1>
+        <p>Pick the companies, ask your question, and get an answer you can trace back to the filing.</p>
+      </div>
       <form className="panel" onSubmit={submit}>
-        <h1>FilingIQ</h1>
-        <p className="muted">Compare ten tech companies using their SEC filings.</p>
+        <h2>Sign in</h2>
         <label>
           Username
           <input name="username" autoComplete="username" required value={form.username} onChange={change} />

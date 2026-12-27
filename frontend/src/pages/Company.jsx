@@ -1,7 +1,9 @@
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import Evidence from "../components/Evidence";
 import { Async } from "../components/States";
 import TrendChart from "../components/TrendChart";
-import { CONCEPT_LABELS, formatRatio, formatUsd, METRICS } from "../format";
+import { CONCEPT_LABELS, formatRatio, formatUsd, METRICS, shortName } from "../format";
 import { useApi } from "../useApi";
 
 function Facts({ facts }) {
@@ -46,6 +48,7 @@ function Facts({ facts }) {
 
 export default function Company() {
   const { cik } = useParams();
+  const [metric, setMetric] = useState(null);
   const ratios = useApi(`/companies/${cik}/ratios`);
   const facts = useApi(`/companies/${cik}/facts`);
   return (
@@ -57,7 +60,7 @@ export default function Company() {
         {(company) => (
           <>
             <h1>
-              {company.name} <span className="muted">{company.ticker}</span>
+              {shortName(company)} <span className="muted">{company.ticker}</span>
             </h1>
             <div className="grid-3">
               {Object.entries(METRICS).map(([key, m]) => {
@@ -66,13 +69,24 @@ export default function Company() {
                   <section className="panel" key={key}>
                     <h2>{m.label}</h2>
                     <p className="figure">
-                      {formatRatio(key, latest[key])} <span className="muted">FY{latest.fy}</span>
+                      <button type="button" className="prove" onClick={() => setMetric(key)}>
+                        {formatRatio(key, latest[key])}
+                      </button>{" "}
+                      <span className="muted">FY{latest.fy}</span>
                     </p>
                     <TrendChart series={[{ ...company, slot: 0 }]} metric={key} height={200} />
                   </section>
                 );
               })}
             </div>
+            {metric && (
+              <Evidence
+                company={company}
+                metric={metric}
+                history={company.ratios}
+                onClose={() => setMetric(null)}
+              />
+            )}
           </>
         )}
       </Async>

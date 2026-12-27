@@ -29,7 +29,7 @@ function AgentForm({ companies }) {
   const { busy, error, submit } = useSubmit("/agent/peer-note");
   if (busy) {
     return (
-      <Loading label="The agent is reading ratios and filings, then writing the note. This can take a few minutes." />
+      <Loading label="The agent is choosing its tools, reading ratios and filings, and writing the note. This can take a few minutes." />
     );
   }
   return (
@@ -41,7 +41,7 @@ function AgentForm({ companies }) {
     >
       <CompanyPicker companies={companies} selected={ciks} onChange={setCiks} legend="Companies (at least 2)" />
       <label>
-        Focus topic
+        What should the note be about?
         <input value={focus} minLength={3} maxLength={300} required onChange={(e) => setFocus(e.target.value)} />
       </label>
       <label>
