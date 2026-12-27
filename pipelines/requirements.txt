@@ -1,0 +1,3 @@
+-r ../backend/requirements.txt
+deltalake==1.7.0
+pyarrow==27.0.0

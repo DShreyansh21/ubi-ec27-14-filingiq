@@ -2,22 +2,29 @@
 One command for the whole local pipeline.
   Structured data: Bronze -> Silver -> Gold
   Filing text:     download 10-Ks -> extract Item 1A / 7 -> chunk + embed
+  Local Delta:     copy Silver and Gold to pipelines/lake
 
 Usage (repo root, venv active):
     python -m pipelines.run_all                 # full run, downloads from SEC
     python -m pipelines.run_all --skip-bronze   # reuse JSON already in pipelines/raw
     python -m pipelines.run_all --skip-filings  # ratios only, no 10-K text
     python -m pipelines.run_all --if-empty      # do nothing when the database is already loaded
+    python -m pipelines.run_all --companies AAPL,MSFT --years 3 --to-year 2024
+
+Running the same command again never creates duplicates: every table is merged on its key.
 """
 import argparse
+import os
 import subprocess
 import sys
 
 from backend.db import get_connection
+from pipelines import config
 
 BRONZE = ["pipelines.bronze"]
 CORE = ["pipelines.silver", "pipelines.gold"]
 FILINGS = ["pipelines.filings_download", "pipelines.filings_extract", "pipelines.filings_embed"]
+LAKE = ["pipelines.lake"]
 
 
 def database_loaded() -> bool:
@@ -33,7 +40,18 @@ def plan_steps(skip_bronze: bool, skip_filings: bool) -> list[str]:
     steps += CORE
     if not skip_filings:
         steps += FILINGS
-    return steps
+    return steps + LAKE
+
+
+def run_settings(args) -> dict[str, str]:
+    """Command line options as the environment variables that pipelines/config.py reads."""
+    values = {
+        "PIPELINE_COMPANIES": args.companies,
+        "PIPELINE_YEARS": args.years,
+        "PIPELINE_TO_YEAR": args.to_year,
+        "PIPELINE_FILINGS": args.filings,
+    }
+    return {name: str(value) for name, value in values.items() if value is not None}
 
 
 def main():
@@ -44,7 +62,13 @@ def main():
                         help="Do not process 10-K text")
     parser.add_argument("--if-empty", action="store_true",
                         help="Exit early when ratios and filing chunks already exist")
+    parser.add_argument("--companies", help="Tickers, comma separated (default: all ten)")
+    parser.add_argument("--years", type=int, help="Years of ratios per company (default: 5)")
+    parser.add_argument("--to-year", type=int, help="Last fiscal year to load (default: the latest)")
+    parser.add_argument("--filings", type=int, help="10-K filings per company (default: 2)")
     args = parser.parse_args()
+    os.environ.update(run_settings(args))  # the steps below inherit these
+    config.companies()  # stop now if a ticker is unknown
 
     if args.if_empty and database_loaded():
         print("Database already loaded; nothing to do.")

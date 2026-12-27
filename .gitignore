@@ -224,3 +224,4 @@ __marimo__/
 .env
 pipelines/raw
 node_modules/
+pipelines/lake/
