@@ -9,8 +9,8 @@ so it can never overwrite real data.
 import random
 
 from backend.db import get_connection
+from backend.reference import TICKER_BY_CIK
 from pipelines import gold
-from pipelines.silver import COMPANIES
 
 YEARS = range(2020, 2026)  # 6 years of facts -> 5 years of ratios
 
@@ -28,8 +28,10 @@ def main():
         if cur.fetchone()[0]:
             raise SystemExit("financial_facts is not empty: refusing to load synthetic data")
 
-        for n, (cik, ticker) in enumerate(COMPANIES.items(), start=1):
-            cur.execute("INSERT INTO companies VALUES (%s, %s, %s)", (cik, ticker, f"{ticker} (synthetic)"))
+        for n, (cik, ticker) in enumerate(TICKER_BY_CIK.items(), start=1):
+            cur.execute(
+                "INSERT INTO companies VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (cik, ticker, ticker)
+            )
             for i, fy in enumerate(YEARS):
                 revenue = 1_000_000 * n * (1 + 0.1 * i)
                 assets, liabilities = revenue * 2, revenue * (0.6 + 0.05 * n)

@@ -1,12 +1,13 @@
+import json
 import os
 
 import pytest
 from dotenv import load_dotenv
 from fastapi.testclient import TestClient
 
+from ai import rag_service
 from backend.db import get_connection
 from backend.main import app
-from backend.services import rag_service
 
 load_dotenv()
 
@@ -59,22 +60,32 @@ def fake_rag(monkeypatch):
     """Replace the embedding search and the LLM, so tests need no model and no Ollama."""
 
     class Fake:
+        # What the model answers when the agent asks for the next tool: (tool, argument)
+        plan = [("get_ratios", ""), ("compute_rank", "Net margin"),
+                ("search_filings", "AI competition"), ("save_note_draft", "")]
         chunks = [make_chunk()]
         reply = "Suppliers are concentrated in Asia [1]."
         searches: list = []
         prompts: list = []
 
     fake = Fake()
-    fake.searches, fake.prompts = [], []
+    fake.searches, fake.prompts, fake.plan = [], [], list(Fake.plan)
+    fake.offered = []  # the tools the agent could choose from at each step
 
     def search(query, ciks=None, sections=None, fiscal_years=None, top_k=3):
         fake.searches.append({"query": query, "ciks": ciks, "sections": sections, "top_k": top_k})
         return fake.chunks
 
     def llm(system, user, **kwargs):
-        fake.prompts.append(user)
         if isinstance(fake.reply, Exception):
             raise fake.reply
+        if kwargs.get("schema"):
+            fake.offered.append(kwargs["schema"]["properties"]["tool"]["enum"])
+            step = fake.plan.pop(0)
+            if isinstance(step, str):
+                return step
+            return json.dumps({"reason": "test", "tool": step[0], "argument": step[1]})
+        fake.prompts.append(user)
         return fake.reply
 
     monkeypatch.setattr(rag_service, "search_chunks", search)

@@ -1,8 +1,8 @@
 import pytest
 import requests
 
+from ai import rag_service
 from backend.db import get_connection
-from backend.services import rag_service
 from tests.conftest import make_chunk
 
 
@@ -19,6 +19,7 @@ def test_answer_has_citation(client, analyst_headers, fake_rag):
     assert data["grounded"] is True
     cited = data["citations"][0]
     assert (cited["ticker"], cited["section"], cited["source_id"]) == ("AAPL", "1A", 1)
+    assert cited["passage"] == "Suppliers are in Asia."
     assert cited["url"] == "https://www.sec.gov/Archives/edgar/data/320193/000032019325000001/"
 
 
@@ -33,7 +34,7 @@ def test_only_used_sources_are_cited(client, analyst_headers, fake_rag):
 def test_weak_matches_never_reach_the_llm(client, analyst_headers, fake_rag):
     fake_rag.chunks = [make_chunk(score=0.1)]
     data = ask(client, analyst_headers).json()
-    assert data == {"answer": rag_service.NOT_FOUND, "grounded": False, "citations": []}
+    assert (data["answer"], data["grounded"], data["citations"]) == (rag_service.NOT_FOUND, False, [])
     assert fake_rag.prompts == []
 
 
@@ -157,3 +158,47 @@ def test_grouped_citations_link_every_source(client, analyst_headers, fake_rag):
     data = ask(client, analyst_headers).json()
     assert [c["source_id"] for c in data["citations"]] == [1, 2, 3]
     assert data["answer"].endswith("[1][2][3]")
+
+
+@pytest.mark.parametrize("question, topic", [
+    ("Which peers mention interest rate risk?", "interest rate"),
+    ("What companies discuss supply chain in their risk factors?", "supply chain"),
+    ("Which of them disclose climate change risks?", "climate change"),
+    ("What supply chain risks does Apple disclose?", None),
+    ("How did Cisco explain the margin decline?", None),
+])
+def test_peer_topic(question, topic):
+    assert rag_service.peer_topic(question) == topic
+
+
+def test_peer_question_lists_every_company(client, analyst_headers, monkeypatch):
+    texts = {  # cik -> passage
+        320193: "We sell phones. Changes in interest rates could reduce the value of our investments.",
+        789019: "An increase in interest rate levels may hurt demand.",
+        50863: "People with an interest in chips read this. Exchange rates move.",
+    }
+    vector = "[1" + ",0" * 383 + "]"
+    monkeypatch.setattr(rag_service, "embed_query", lambda text: vector)
+    with get_connection() as conn, conn.cursor() as cur:
+        for index, (cik, text) in enumerate(texts.items()):
+            cur.execute(
+                "INSERT INTO filing_sections (cik, accession_number, fiscal_year, section, chunk_index, "
+                "content, embedding) VALUES (%s, 'pytest', 1900, '7', %s, %s, %s::vector)",
+                (cik, index, text, vector),
+            )
+    try:
+        resp = ask(client, analyst_headers, "Which peers mention interest rate risk?", ciks=list(texts))
+    finally:
+        with get_connection() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM filing_sections WHERE accession_number = 'pytest'")
+    data = resp.json()
+    assert data["mode"] == "search"
+    assert {"AAPL", "MSFT"} <= {c["ticker"] for c in data["citations"]}
+    assert "INTC" not in {c["ticker"] for c in data["citations"]}
+    assert "No mention found: INTC." in data["answer"]
+
+
+def test_peer_question_without_any_match(client, analyst_headers, monkeypatch):
+    monkeypatch.setattr(rag_service, "embed_query", lambda text: "[1" + ",0" * 383 + "]")
+    data = ask(client, analyst_headers, "Which peers mention purple submarine tickets?").json()
+    assert data["answer"] == rag_service.NOT_FOUND

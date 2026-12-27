@@ -71,3 +71,17 @@ def test_status_filter(client, analyst_headers):
     assert data["total"] >= 1
     assert {n["status"] for n in data["items"]} == {"draft"}
     assert client.get("/notes?status=oops", headers=analyst_headers).status_code == 422
+
+
+def test_search_and_filters_combine(client, analyst_headers, approver_headers):
+    _create(client, analyst_headers, "pytest Zebra margins")
+    _create(client, approver_headers, "pytest Zebra growth")
+
+    def titles(query):
+        items = client.get(f"/notes?{query}", headers=analyst_headers).json()["items"]
+        return [n["title"] for n in items]
+
+    assert titles("q=zebra") == ["pytest Zebra growth", "pytest Zebra margins"]
+    assert titles("q=ZEBRA&author=analyst&status=draft&source=person") == ["pytest Zebra margins"]
+    assert titles("q=zebra&source=agent") == []
+    assert titles("q=100%25") == []
