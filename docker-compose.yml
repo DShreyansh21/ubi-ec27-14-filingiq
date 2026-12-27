@@ -60,6 +60,7 @@ services:
     environment: *container-env
     volumes:
       - ./pipelines/raw:/app/pipelines/raw
+      - ./pipelines/lake:/app/pipelines/lake
     depends_on:
       db:
         condition: service_healthy
