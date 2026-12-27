@@ -138,6 +138,15 @@ def search_chunks(query, ciks=None, sections=None, fiscal_years=None, top_k=DEFA
         return drop_duplicates(cur.fetchall())[:top_k]
 
 
+def split_grouped_citations(answer: str) -> str:
+    """The model sometimes writes [1, 2]. Turn it into [1][2], so that every source is linked."""
+    return re.sub(
+        r"\[(\d+(?:\s*(?:,|and|&)\s*\d+)+)\]",
+        lambda m: "".join(f"[{n}]" for n in re.findall(r"\d+", m.group(1))),
+        answer,
+    )
+
+
 def add_missing_citations(answer: str, chunks: list[dict]) -> str:
     """The small model sometimes forgets its [n] markers. Add one only where we can prove it.
 
@@ -211,6 +220,7 @@ def answer_question(question, ciks=None, sections=None, top_k=DEFAULT_TOP_K) -> 
     answer = re.sub(re.escape(NOT_FOUND.rstrip(".")) + r"\.?", "", answer, flags=re.IGNORECASE).strip()
     if len(_words(answer)) < 5:
         return {"answer": NOT_FOUND, "grounded": False, "citations": []}
+    answer = split_grouped_citations(answer)
     if not re.search(r"\[\d+\]", answer):
         answer = add_missing_citations(answer, chunks)
 

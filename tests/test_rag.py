@@ -149,3 +149,11 @@ def test_exact_words_beat_a_slightly_closer_vector(monkeypatch):
         with get_connection() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM filing_sections WHERE accession_number = 'pytest'")
     assert [c["chunk_index"] for c in found] == [9002, 9001]
+
+
+def test_grouped_citations_link_every_source(client, analyst_headers, fake_rag):
+    fake_rag.chunks = [make_chunk(), make_chunk(section="7"), make_chunk(cik=789019, ticker="MSFT")]
+    fake_rag.reply = "Components come from single or limited sources. [1, 2, 3]"
+    data = ask(client, analyst_headers).json()
+    assert [c["source_id"] for c in data["citations"]] == [1, 2, 3]
+    assert data["answer"].endswith("[1][2][3]")
