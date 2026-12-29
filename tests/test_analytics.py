@@ -32,7 +32,7 @@ def test_peers_bad_input(client, analyst_headers):
 
 def test_data_quality_all_pass(client, analyst_headers):
     checks = client.get("/data-quality", headers=analyst_headers).json()
-    assert len(checks) == 6
+    assert len(checks) == 7
     assert all(c["passed"] for c in checks)
 
 

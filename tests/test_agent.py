@@ -200,3 +200,36 @@ def test_ratio_summary_is_plain_facts():
     assert "MSFT is highest at 40.3% and GOOGL is lowest at 30.0%" in text
     assert "GOOGL is lowest at 0.40x and MSFT is highest at 0.71x" in text
     assert "MSFT FY2026, GOOGL FY2025" in text
+
+
+def test_same_company_twice_is_rejected(client, analyst_headers):
+    body = {**BODY, "ciks": [320193, 320193]}
+    assert client.post("/agent/peer-note", json=body, headers=analyst_headers).status_code == 422
+
+
+def test_failed_run_can_be_read(client, analyst_headers, fake_rag, monkeypatch):
+    def broken(ciks, years):
+        raise RuntimeError("no database")
+
+    monkeypatch.setattr(agent_service, "get_ratios", broken)
+    fake_rag.plan = [("get_ratios", "")] * 5
+    run(client, analyst_headers)
+    assert client.get("/agent/failed-runs").status_code == 401
+    newest = client.get("/agent/failed-runs?limit=1", headers=analyst_headers).json()[0]
+    assert [t["status"] for t in newest["trace"]] == ["error", "error"]
+
+
+def test_note_keeps_its_trace_when_the_last_write_fails(client, analyst_headers, fake_rag, monkeypatch):
+    real, calls = agent_service.save_trace, []
+
+    def fails_at_the_end(run_id, trace):
+        calls.append(run_id)
+        if len(calls) > 1:
+            raise RuntimeError("connection lost")
+        real(run_id, trace)
+
+    monkeypatch.setattr(agent_service, "save_trace", fails_at_the_end)
+    assert run(client, analyst_headers).status_code == 500
+    note_id, trace = last_trace()
+    assert note_id is not None
+    assert [t["tool"] for t in trace] == ["get_ratios", "compute_rank", "search_filings"]

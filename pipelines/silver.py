@@ -126,7 +126,7 @@ def main():
                 cur.execute(UPSERT_COMPANY, (cik, ticker, name))
 
                 us_gaap = data["facts"].get("us-gaap", {})
-                count = 0
+                count, kept = 0, set()
                 for concept, tags in CONCEPT_MAP.items():
                     by_year = extract_tags(us_gaap, tags, concept in FLOW_CONCEPTS)
                     if not by_year and concept == "total_liabilities":
@@ -143,7 +143,12 @@ def main():
                             row["form"], row["filed"], row["accn"], row["tag"],
                         ))
                         count += 1
-                print(f"{ticker:6} {name}: {count} rows")
+                        kept.add(fy)
+                # The run decides which years exist: drop years that an earlier, wider run loaded.
+                cur.execute(
+                    "DELETE FROM financial_facts WHERE cik = %s AND NOT fy = ANY(%s)", (cik, list(kept))
+                )
+                print(f"{ticker:6} {name}: {count} rows, {cur.rowcount} old rows removed")
     print("Silver done.")
 
 

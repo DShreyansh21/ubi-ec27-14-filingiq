@@ -56,7 +56,8 @@ def test_author_can_edit_draft_only(client, analyst_headers, approver_headers):
     note_id = _create(client, analyst_headers)
     new = {"title": "pytest edited", "body": "new body"}
     assert client.put(f"/notes/{note_id}", json=new, headers=approver_headers).status_code == 403
-    assert client.put(f"/notes/{note_id}", json=new, headers=analyst_headers).json()["body"] == "new body"
+    edited = client.put(f"/notes/{note_id}", json=new, headers=analyst_headers).json()["body"]
+    assert edited.startswith("new body") and "not investment advice" in edited
     client.post(f"/notes/{note_id}/submit", headers=analyst_headers)
     assert client.put(f"/notes/{note_id}", json=new, headers=analyst_headers).status_code == 409
     assert client.put("/notes/999999", json=new, headers=analyst_headers).status_code == 404
@@ -85,3 +86,29 @@ def test_search_and_filters_combine(client, analyst_headers, approver_headers):
     assert titles("q=ZEBRA&author=analyst&status=draft&source=person") == ["pytest Zebra margins"]
     assert titles("q=zebra&source=agent") == []
     assert titles("q=100%25") == []
+
+
+def test_only_the_author_submits(client, analyst_headers, approver_headers):
+    note_id = _create(client, analyst_headers)
+    assert client.post(f"/notes/{note_id}/submit", headers=approver_headers).status_code == 403
+    assert client.get(f"/notes/{note_id}", headers=analyst_headers).json()["status"] == "draft"
+
+
+def test_approver_cannot_publish_an_own_note(client, approver_headers):
+    note_id = _create(client, approver_headers)
+    client.post(f"/notes/{note_id}/submit", headers=approver_headers)
+    resp = client.post(f"/notes/{note_id}/publish", headers=approver_headers)
+    assert resp.status_code == 403
+    assert "another approver" in resp.json()["message"]
+
+
+def test_disclaimer_is_added_once_and_checked_on_publish(client, analyst_headers, approver_headers):
+    note_id = _create(client, analyst_headers)
+    body = client.get(f"/notes/{note_id}", headers=analyst_headers).json()["body"]
+    again = client.put(f"/notes/{note_id}", json={"title": "pytest", "body": body}, headers=analyst_headers)
+    assert again.json()["body"].count("not investment advice") == 1
+
+    client.post(f"/notes/{note_id}/submit", headers=analyst_headers)
+    with get_connection() as conn, conn.cursor() as cur:  # like a note saved before this rule existed
+        cur.execute("UPDATE notes SET body = 'Buy everything' WHERE id = %s", (note_id,))
+    assert client.post(f"/notes/{note_id}/publish", headers=approver_headers).status_code == 409

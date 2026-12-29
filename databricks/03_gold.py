@@ -29,7 +29,7 @@ with_prev AS (
 )
 SELECT cik, fy,
   net_income / NULLIF(revenue, 0)  AS net_margin,
-  liabilities / NULLIF(equity, 0)  AS debt_to_equity,
+  CASE WHEN equity > 0 THEN liabilities / equity END AS debt_to_equity,
   CASE WHEN prev_fy = fy - 1 THEN (revenue - prev_revenue) / NULLIF(prev_revenue, 0) END AS revenue_growth
 FROM with_prev
 WHERE prev_fy IS NOT NULL
@@ -63,7 +63,11 @@ balance AS (
   JOIN {db}.silver_financial_facts e ON e.cik = a.cik AND e.fy = a.fy AND e.concept = 'equity'
   WHERE a.concept = 'total_assets' AND l.source_tag NOT LIKE 'derived%'
 ),
-years AS (SELECT cik, COUNT(*) AS n FROM {db}.gold_annual_ratios GROUP BY cik)
+years AS (SELECT cik, COUNT(*) AS n FROM {db}.gold_annual_ratios GROUP BY cik),
+sections AS (
+  SELECT (SELECT COUNT(*) FROM {db}.silver_filing_sections) AS found,
+         (SELECT 2 * COUNT(*) FROM {db}.bronze_filings) AS expected
+)
 SELECT 'no_duplicate_facts' AS check_name, COUNT(*) = 0 AS passed, CONCAT('duplicates: ', COUNT(*)) AS details
 FROM duplicates
 UNION ALL
@@ -77,6 +81,8 @@ SELECT 'five_years_of_ratios', MIN(n) >= 5, CONCAT('fewest years: ', MIN(n)) FRO
 UNION ALL
 SELECT 'revenue_positive', COUNT(*) = 0, CONCAT('bad rows: ', COUNT(*))
 FROM {db}.silver_financial_facts WHERE concept = 'revenue' AND value <= 0
+UNION ALL
+SELECT 'filing_sections_complete', found = expected, CONCAT(found, ' of ', expected, ' sections') FROM sections
 """)
 checks.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(f"{db}.gold_quality_checks")
 display(spark.table(f"{db}.gold_quality_checks"))

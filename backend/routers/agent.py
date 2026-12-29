@@ -1,8 +1,8 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
 from ai import agent_service
 from backend.deps import get_current_user, require_role
-from backend.schemas import AgentRunOut, PeerNoteRequest, PeerNoteResponse, UserOut
+from backend.schemas import AgentRunOut, FailedRunOut, PeerNoteRequest, PeerNoteResponse, UserOut
 
 router = APIRouter(prefix="/agent", tags=["agent"])
 
@@ -14,6 +14,12 @@ def create_peer_note(
 ):
     """Run the Peer Note Agent. The result is always a draft."""
     return agent_service.run_peer_note(req.ciks, req.focus, req.years, user.id)
+
+
+@router.get("/failed-runs", response_model=list[FailedRunOut], dependencies=[Depends(get_current_user)])
+def list_failed_runs(limit: int = Query(10, ge=1, le=50)):
+    """Runs that ended without a note, with their steps. Newest first."""
+    return agent_service.list_failed_runs(limit)
 
 
 @router.get("/runs/{note_id}", response_model=AgentRunOut, dependencies=[Depends(get_current_user)])

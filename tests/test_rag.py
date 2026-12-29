@@ -56,6 +56,7 @@ def test_llm_down_gives_503(client, analyst_headers, fake_rag):
 @pytest.mark.parametrize("question, ciks, sections", [
     ("What are Intel's risk factors?", [50863], ["1A"]),
     ("Summarise IBM's MD&A", [51143], ["7"]),
+    ("What supply chain risks does Cisco describe?", [858877], ["1A"]),
     ("Compare Apple and Microsoft on AI", [320193, 789019], None),
     ("What about metadata and pineapples?", None, None),
 ])
@@ -112,8 +113,8 @@ def test_missing_citation_is_added_only_with_proof(client, analyst_headers, fake
     ]
     fake_rag.reply = "Reality Labs loss from operations increased by $1.46 billion. It will double by 2030."
     data = ask(client, analyst_headers).json()
-    assert data["answer"].startswith("Reality Labs loss from operations increased by $1.46 billion. [2]")
-    assert data["answer"].endswith("It will double by 2030.")
+    # The first sentence gets its source. The second has a year that no passage contains, so it is removed.
+    assert data["answer"] == "Reality Labs loss from operations increased by $1.46 billion. [2]"
     assert [c["source_id"] for c in data["citations"]] == [2]
 
 
@@ -172,10 +173,11 @@ def test_peer_topic(question, topic):
 
 
 def test_peer_question_lists_every_company(client, analyst_headers, monkeypatch):
+    # A phrase that no real filing contains, so the test also works on a database with real data
     texts = {  # cik -> passage
-        320193: "We sell phones. Changes in interest rates could reduce the value of our investments.",
-        789019: "An increase in interest rate levels may hurt demand.",
-        50863: "People with an interest in chips read this. Exchange rates move.",
+        320193: "We sell phones. Changes in copper teapots could reduce the value of our investments.",
+        789019: "An increase in copper teapot prices may hurt demand.",
+        50863: "We buy copper for chips. A teapot is not our product.",
     }
     vector = "[1" + ",0" * 383 + "]"
     monkeypatch.setattr(rag_service, "embed_query", lambda text: vector)
@@ -187,7 +189,7 @@ def test_peer_question_lists_every_company(client, analyst_headers, monkeypatch)
                 (cik, index, text, vector),
             )
     try:
-        resp = ask(client, analyst_headers, "Which peers mention interest rate risk?", ciks=list(texts))
+        resp = ask(client, analyst_headers, "Which peers mention copper teapot risk?", ciks=list(texts))
     finally:
         with get_connection() as conn, conn.cursor() as cur:
             cur.execute("DELETE FROM filing_sections WHERE accession_number = 'pytest'")
@@ -220,3 +222,195 @@ def test_quote_is_the_sentence_with_the_phrase(passage, expected):
 
 def test_no_quote_without_the_phrase():
     assert rag_service.quote("Interest is payable. Exchange rates move.", "interest rate", "x")[1] == ""
+
+
+def test_made_up_figure_is_removed(client, analyst_headers, fake_rag):
+    fake_rag.chunks = [make_chunk(content="Services sales grew 14% as customers bought more advertising.")]
+    fake_rag.reply = "Services sales grew 14% on advertising. [1] Profit reached $99.9 billion in China [1]."
+    data = ask(client, analyst_headers).json()
+    assert data["answer"] == "Services sales grew 14% on advertising. [1]"
+
+    fake_rag.reply = "Profit reached $99.9 billion in China [1]."
+    data = ask(client, analyst_headers).json()
+    assert (data["answer"], data["grounded"]) == (rag_service.NOT_FOUND, False)
+
+
+def test_figure_must_be_in_the_cited_passage():
+    chunks = [make_chunk(content="Sales grew 14%."), make_chunk(content="Costs fell 3%.")]
+    assert rag_service.unsupported_figures("Sales grew 14% [1].", chunks) == []
+    assert rag_service.unsupported_figures("Sales grew 14% [2].", chunks) == ["14"]
+    assert rag_service.unsupported_figures("In the FY2025 10-K, Item 1A [1]", chunks) == []
+
+
+def test_long_quote_is_cut_between_words():
+    before, after = "on several international partners " * 8, "again soon " * 30
+    passage = f"We depend {before}and interest rates may rise {after}"
+    sentence = rag_service.quote(passage, "interest rate", "interest rate")[1]
+    words = set(passage.split())
+    assert sentence.startswith("...") and sentence.endswith("...")
+    assert set(sentence.strip(".").split()) <= words
+
+
+REALITY_LABS = (
+    "RL loss from operations increased by $1.46 billion, or 8%, in 2025 compared to 2024. Reality Labs "
+    "costs and expenses were higher, driven by employee compensation and inventory."
+)
+
+
+def test_source_is_found_when_the_model_uses_other_word_forms(client, analyst_headers, fake_rag):
+    fake_rag.chunks = [make_chunk(content="Advertising revenue grew 21%."), make_chunk(content=REALITY_LABS)]
+    fake_rag.reply = (
+        "Meta reports that Reality Labs' operating losses increased by $1.46 billion, or 8%, "
+        "compared to 2024, driven by higher RL costs and expenses."
+    )
+    data = ask(client, analyst_headers).json()
+    assert data["answer"].endswith("costs and expenses. [2]")
+    assert data["grounded"] is True
+
+
+def test_wrong_marker_is_moved_to_the_passage_with_the_proof():
+    chunks = [
+        make_chunk(content="Our Blackwell architectures represented the majority of our revenue."),
+        make_chunk(content="Networking revenue grew 142% due to NVLink, Ethernet and InfiniBand."),
+    ]
+    answer = "Networking revenue grew 142% on NVLink and Ethernet [1]. Blackwell architectures led [1]."
+    assert rag_service.correct_citations(answer, chunks) == (
+        "Networking revenue grew 142% on NVLink and Ethernet [2]. Blackwell architectures led [1]."
+    )
+
+
+def test_marker_without_proof_is_left_alone():
+    chunks = [make_chunk(content="Suppliers are in Asia."), make_chunk(content="Costs fell 3%.")]
+    answer = "Management expects a difficult year for hardware [1]."
+    assert rag_service.correct_citations(answer, chunks) == answer
+    assert rag_service.correct_citations("Costs fell 9% [2].", chunks) == "Costs fell 9% [2]."
+    assert rag_service.drop_unsupported("Costs fell 9% [2].", chunks) == ""
+
+
+def test_country_abbreviation_does_not_end_a_sentence():
+    text = "Customers may design-out certain U.S. semiconductors from their products [1]. Sales fell [2]."
+    assert len(rag_service.split_sentences(text)) == 2
+
+
+@pytest.mark.parametrize("question, text", [
+    ("According to IBM's MD&A, why did software revenue grow?", "why did software revenue grow?"),
+    ("What explains the change in AWS sales at Amazon?", "What explains the change in AWS sales?"),
+    ("Tell me about Intel", "Tell me about"),
+    ("Intel?", "Intel?"),
+])
+def test_names_are_filters_not_search_words(question, text):
+    assert rag_service.search_text(question) == text
+
+
+def test_question_words_that_stand_together_rank_higher(monkeypatch):
+    """The IBM case: many passages contain "software" and "revenue", few are about software revenue."""
+    vector = "[1" + ",0" * 383 + "]"  # the same for both, so that only the words decide
+    monkeypatch.setattr(rag_service, "embed_query", lambda text: vector)
+    rows = [(9001, "IBM Z revenue fell and revenue in services fell. IBM sells software."),
+            (9002, "Software revenue increased because clients adopted automation.")]
+    with get_connection() as conn, conn.cursor() as cur:
+        for index, content in rows:
+            cur.execute(
+                "INSERT INTO filing_sections (cik, accession_number, fiscal_year, section, chunk_index, "
+                "content, embedding) VALUES (51143, 'pytest', 1900, '7', %s, %s, %s::vector)",
+                (index, content, vector),
+            )
+    try:
+        found = rag_service.search_chunks(
+            "According to IBM's MD&A, why did software revenue grow?", ciks=[51143], fiscal_years=[1900])
+    finally:
+        with get_connection() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM filing_sections WHERE accession_number = 'pytest'")
+    assert found[0]["chunk_index"] == 9002
+
+
+def test_list_numbers_are_not_figures():
+    chunks = [make_chunk(content="Costs rose due to compensation, purchase commitments and technology.")]
+    listed = "The reasons are: (1) compensation, (2) purchase commitments, and (3) technology [1]."
+    assert rag_service.unsupported_figures(listed, chunks) == []
+
+
+def test_figure_of_another_year_is_removed():
+    """The Meta case: both numbers are in the passage, but $17.73 billion belongs to 2024."""
+    passage = (
+        "Reality Labs reduced our 2024 overall operating profit by approximately $17.73 billion, and we "
+        "expect losses to increase in 2025. The loss in 2025 increased $1.46 billion, compared to 2024. "
+        "It reduced our 2025 overall operating profit by approximately $19.19 billion, and we expect our "
+        "2026 losses to remain similar."
+    )
+    chunks = [make_chunk(content=passage), make_chunk(content="Azure revenue grew 41.5%.")]
+    wrong = "The 2024 loss was not specified, but the 2025 loss was $17.73 billion. [1]"
+    right = "Reality Labs reduced 2024 operating profit by $17.73 billion [1]."
+    assert rag_service.drop_unsupported(f"{wrong} {right}", chunks) == right
+    assert not rag_service.has_wrong_year("Losses rose by $1.46 billion compared to 2024 [1].", chunks)
+    assert not rag_service.has_wrong_year("The 2025 loss was about $19.19 billion [1].", chunks)
+    assert not rag_service.has_wrong_year("Azure grew 41.5% in 2026 [2].", chunks)
+
+
+def test_numbered_list_is_kept(client, analyst_headers, fake_rag):
+    """The Cisco case: list numbers were read as figures and the list was thrown away."""
+    fake_rag.chunks = [make_chunk(
+        content="Risks are financial problems of contract manufacturers, a shortage of component supply, "
+                "and tariffs or other trade barriers."
+    )]
+    fake_rag.reply = (
+        "Cisco describes these risks: 1. Financial problems of contract manufacturers, "
+        "2. Shortage of component supply, 3. Tariffs or other trade barriers. [1]"
+    )
+    answer = ask(client, analyst_headers).json()["answer"]
+    assert "contract manufacturers" in answer and "component supply" in answer and "Tariffs" in answer
+    assert "1." not in answer
+    text = "Sales grew in 2025. Costs fell 3. Then nothing."
+    assert rag_service.remove_list_numbers(text) == text
+
+
+AWS = [
+    "Net sales were high. AWS sales increased 20% in 2025, compared to the prior year. The sales growth "
+    "primarily reflects increased customer usage, partially offset by pricing changes.",
+    "The increase in AWS operating income in 2025 is primarily due to increased sales, partially offset by "
+    "spending on technology infrastructure to support AWS business growth.",
+]
+
+
+def test_key_line_is_about_what_was_asked():
+    """The Amazon case: sales and operating income of AWS stand in neighbouring passages."""
+    chunks = [make_chunk(content=AWS[1]), make_chunk(content=AWS[0])]
+    number, line = rag_service.key_lines("What explains the change in AWS sales at Amazon?", chunks)[0]
+    assert number == 2
+    assert "customer usage" in line
+    assert rag_service.key_lines("How many cars were sold?", chunks) == []
+
+
+def test_words_after_the_cause_do_not_count():
+    text = (
+        "Server revenue increased due to Azure cloud services revenue. "
+        "Azure cloud services revenue grew due to demand."
+    )
+    first = rag_service.key_lines("What drove Azure cloud services revenue?", [make_chunk(content=text)])[0]
+    assert first[1].startswith("Azure cloud")
+
+
+def test_model_gets_the_key_lines(client, analyst_headers, fake_rag, monkeypatch):
+    prompts = []
+    monkeypatch.setattr(
+        rag_service, "call_llm", lambda system, user, **_: prompts.append(user) or "It rose [1]."
+    )
+    fake_rag.chunks = [make_chunk(content=AWS[0])]
+    ask(client, analyst_headers, "What explains the change in AWS sales at Amazon?")
+    assert "Lines that match the question best:\n[1] AWS sales increased" in prompts[0]
+
+
+def test_passage_starts_with_the_whole_sentence():
+    """The Google case: the start of the definition was in the passage before."""
+    before = "Costs are listed here. TAC includes amounts paid to distribution partners and browser prov"
+    text = "browser providers, and amounts paid to Google Network partners. Other cost includes content."
+    joined = rag_service.join_passages(before, text)
+    assert joined.startswith("TAC includes amounts paid to distribution partners and browser providers, and")
+    assert joined.endswith("Other cost includes content.")
+    assert len(rag_service.join_passages("x " * 2000, "text starts here")) <= rag_service.LEAD_CHARS + 20
+
+
+def test_figure_without_a_source_is_removed():
+    chunks = [make_chunk(content="Losses rose 8%."), make_chunk(content="Profit fell by $19.19 billion.")]
+    answer = "Losses rose 8% [1]. Nobody expected a total of about $19.19 billion for this unit."
+    assert rag_service.drop_unsupported(answer, chunks) == "Losses rose 8% [1]."

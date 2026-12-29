@@ -72,7 +72,7 @@ RATIO_DEFINITIONS = [
         "name": "Debt to equity (liabilities / equity)",
         "formula": "total liabilities / stockholders' equity",
         "meaning": "How much the company relies on obligations compared with owners' money. "
-        "Uses total liabilities, not only borrowings.",
+        "Uses total liabilities, not only borrowings. Not shown for a year with negative equity.",
         "better": "lower",
     },
     {

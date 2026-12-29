@@ -176,3 +176,44 @@ test("notes can be searched and filtered together", async () => {
   await vi.waitFor(() => expect(asked.at(-1)).toContain("q=margin&status=draft"));
   expect(await screen.findByText("No note matches these filters")).toBeTruthy();
 });
+
+test.each([
+  ["another approver must publish it", 2, false],
+  ["written by a colleague", 1, true],
+])("publish button: %s", async (_, author, visible) => {
+  sessionStorage.setItem("filingiq_token", "t");
+  const note = { id: 5, title: "Peers", body: "Text", status: "pending_approval", created_by: author };
+  start({
+    "/auth/me": () => reply({ id: 2, username: "approver", role: "approver" }),
+    "/notes/5": () => reply(note),
+    "/notes/5/audit": () => reply([]),
+    "/agent/runs/5": () => reply({ message: "none" }, 404),
+  }, "/notes/5");
+  expect(await screen.findByRole("button", { name: "Reject" })).toBeTruthy();
+  expect(Boolean(screen.queryByRole("button", { name: "Publish" }))).toBe(visible);
+});
+
+test("an analyst cannot submit a draft of somebody else", async () => {
+  sessionStorage.setItem("filingiq_token", "t");
+  start({
+    "/auth/me": () => reply({ id: 1, username: "analyst", role: "analyst" }),
+    "/notes/5": () => reply({ id: 5, title: "Peers", body: "Text", status: "draft", created_by: 2 }),
+    "/notes/5/audit": () => reply([]),
+    "/agent/runs/5": () => reply({ message: "none" }, 404),
+  }, "/notes/5");
+  expect(await screen.findByRole("heading", { name: "Peers" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Submit for approval" })).toBeNull();
+});
+
+test("failed agent runs are listed with their steps", async () => {
+  sessionStorage.setItem("filingiq_token", "t");
+  const step = { step: 1, tool: "get_ratios", input: {}, output: "RuntimeError", status: "error", duration_ms: 5 };
+  start({
+    "/auth/me": () => reply({ id: 1, username: "analyst", role: "analyst" }),
+    "/data-quality": () => reply([]),
+    "/concepts/mapping": () => reply([]),
+    "/agent/failed-runs": () => reply([{ run_id: 7, trace: [step], created_at: "2026-12-28T10:00:00Z" }]),
+  }, "/data-quality");
+  expect(await screen.findByText(/^Run 7/)).toBeTruthy();
+  expect(screen.getByText("Failed")).toBeTruthy();
+});

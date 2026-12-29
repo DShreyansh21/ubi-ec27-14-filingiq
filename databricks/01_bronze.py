@@ -42,7 +42,7 @@ for source in ("companyfacts", "submissions"):
 # COMMAND ----------
 
 manifest = spark.read.option("multiLine", True).json(f"{volume}/filings/manifest.json").select(
-    "cik", "ticker", "fiscal_year", "accession_number", "url", F.col("file").alias("file_name")
+    "cik", "ticker", "fiscal_year", "accession_number", "url", F.col("file").alias("file_name"), "exhibit_file"
 )
 html = spark.read.text(f"{volume}/filings/*.htm", wholetext=True).select(
     F.col("_metadata.file_name").alias("file_name"),
@@ -50,7 +50,9 @@ html = spark.read.text(f"{volume}/filings/*.htm", wholetext=True).select(
     F.col("value").alias("raw_html"),
 )
 table = f"{catalog}.{schema}.bronze_filings"
-manifest.join(html, "file_name").write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
+# IBM's MD&A is in a second document of the same filing (Exhibit 13)
+exhibits = html.select(F.col("file_name").alias("exhibit_file"), F.col("raw_html").alias("exhibit_html"))
+manifest.join(html, "file_name").join(exhibits, "exhibit_file", "left").write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(table)
 print(table, spark.table(table).count(), "rows")
 
 # COMMAND ----------

@@ -1,10 +1,7 @@
 """
-Gold layer: Silver facts -> ratios table, analyst views, and data quality checks.
+Gold layer: Silver facts -> ratios table and analyst views. The checks are in pipelines/quality.py.
 Run from repo root (venv active):  python -m pipelines.gold
 """
-import json
-from datetime import datetime, timezone
-
 from backend.db import get_connection
 
 # ---------- 1. Ratios ----------
@@ -29,7 +26,7 @@ with_prev AS (
 INSERT INTO ratios (cik, fy, net_margin, debt_to_equity, revenue_growth)
 SELECT cik, fy,
     net_income / NULLIF(revenue, 0),
-    liabilities / NULLIF(equity, 0),
+    CASE WHEN equity > 0 THEN liabilities / equity END,  -- no meaning when equity is negative
     CASE WHEN prev_fy = fy - 1
          THEN (revenue - prev_revenue) / NULLIF(prev_revenue, 0)
     END
@@ -39,6 +36,13 @@ ON CONFLICT (cik, fy) DO UPDATE SET
     net_margin     = EXCLUDED.net_margin,
     debt_to_equity = EXCLUDED.debt_to_equity,
     revenue_growth = EXCLUDED.revenue_growth
+"""
+
+# A year without facts, or without an older year to compare with, is not a ratio year any more.
+DELETE_OLD_SQL = """
+DELETE FROM ratios r
+WHERE NOT EXISTS (SELECT 1 FROM financial_facts f WHERE f.cik = r.cik AND f.fy = r.fy)
+   OR NOT EXISTS (SELECT 1 FROM financial_facts f WHERE f.cik = r.cik AND f.fy < r.fy)
 """
 
 # ---------- 2. Views for the app ----------
@@ -63,88 +67,15 @@ VIEWS_SQL = [
     """,
 ]
 
-# ---------- 3. Data quality checks ----------
-def scalar(cur, sql):
-    """Run a query that returns one number, and return that number."""
-    cur.execute(sql)
-    return cur.fetchone()[0]
-
-
-def run_quality_checks(cur):
-    results = []
-
-    dup = scalar(cur, """
-        SELECT COUNT(*) FROM (
-            SELECT 1 FROM financial_facts
-            GROUP BY cik, concept, fy, fp HAVING COUNT(*) > 1
-        ) d
-    """)
-    results.append(("no_duplicate_facts", dup == 0, {"duplicate_groups": dup}))
-
-    non_usd = scalar(cur, "SELECT COUNT(*) FROM financial_facts WHERE unit <> 'USD'")
-    results.append(("units_are_usd", non_usd == 0, {"non_usd_rows": non_usd}))
-
-    incomplete = scalar(cur, """
-        SELECT COUNT(*) FROM (
-            SELECT cik, fy FROM financial_facts
-            GROUP BY cik, fy HAVING COUNT(DISTINCT concept) < 6
-        ) m
-    """)
-    results.append(("all_concepts_present", incomplete == 0,
-                    {"company_years_missing_a_concept": incomplete}))
-
-    # Assets = Liabilities + Equity, within 1%. Derived liabilities are excluded,
-    # because they were built from this same formula and would always pass.
-    cur.execute("""
-        SELECT COUNT(*),
-               COUNT(*) FILTER (WHERE ABS(a.value - (l.value + e.value)) <= 0.01 * a.value)
-        FROM financial_facts a
-        JOIN financial_facts l ON l.cik = a.cik AND l.fy = a.fy AND l.concept = 'total_liabilities'
-        JOIN financial_facts e ON e.cik = a.cik AND e.fy = a.fy AND e.concept = 'equity'
-        WHERE a.concept = 'total_assets'
-          AND (l.source_tag IS NULL OR l.source_tag NOT LIKE 'derived%%')
-    """)
-    checked, within = cur.fetchone()
-    derived = scalar(cur, "SELECT COUNT(*) FROM financial_facts WHERE source_tag LIKE 'derived%%'")
-    pct = round(100 * within / checked, 1) if checked else 0.0
-    results.append(("balance_sheet_identity", pct >= 90, {
-        "checked": checked, "within_1pct": within, "pass_pct": pct,
-        "derived_rows_excluded": derived,
-    }))
-
-    short = scalar(cur, """
-        SELECT COUNT(*) FROM companies c
-        WHERE (SELECT COUNT(*) FROM ratios r WHERE r.cik = c.cik) < 5
-    """)
-    results.append(("five_years_of_ratios", short == 0, {"companies_with_under_5_years": short}))
-
-    bad_rev = scalar(cur, """
-        SELECT COUNT(*) FROM financial_facts WHERE concept = 'revenue' AND value <= 0
-    """)
-    results.append(("revenue_positive", bad_rev == 0, {"rows_with_revenue_lte_0": bad_rev}))
-
-    return results
-
-
 def main():
-    run_at = datetime.now(timezone.utc)
-    with get_connection() as conn:
-        with conn.cursor() as cur:
-            cur.execute(RATIOS_SQL)
-            print(f"Ratios upserted: {cur.rowcount} rows")
-
-            for sql in VIEWS_SQL:
-                cur.execute(sql)
-            print("Views ready: annual_ratios, peer_comparison")
-
-            print("Quality checks:")
-            for name, passed, details in run_quality_checks(cur):
-                cur.execute(
-                    "INSERT INTO data_quality_checks (run_at, check_name, passed, details) "
-                    "VALUES (%s, %s, %s, %s)",
-                    (run_at, name, passed, json.dumps(details)),
-                )
-                print(f"  {'PASS' if passed else 'FAIL'}  {name}: {details}")
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(RATIOS_SQL)
+        print(f"Ratios upserted: {cur.rowcount} rows")
+        cur.execute(DELETE_OLD_SQL)
+        print(f"Ratios outside the loaded years removed: {cur.rowcount} rows")
+        for sql in VIEWS_SQL:
+            cur.execute(sql)
+        print("Views ready: annual_ratios, peer_comparison")
     print("Gold done.")
 
 

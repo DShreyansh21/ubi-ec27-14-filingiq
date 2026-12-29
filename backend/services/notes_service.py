@@ -3,6 +3,8 @@ from psycopg.rows import dict_row
 
 from backend.db import get_connection
 
+DISCLAIMER = "This note is for informational purposes only and is not investment advice."
+
 SELECT_NOTE = """
     SELECT n.id, n.title, n.body, n.status, n.created_by, u.username AS author, n.created_at,
            EXISTS (SELECT 1 FROM agent_runs a WHERE a.note_id = n.id) AS by_agent
@@ -18,6 +20,15 @@ def _read(cur, note_id: int) -> dict:
     return note
 
 
+def has_disclaimer(body: str) -> bool:
+    return "not investment advice" in " ".join(body.lower().split())
+
+
+def with_disclaimer(body: str) -> str:
+    """Every note must say that it is not investment advice. Add the sentence when it is missing."""
+    return body if has_disclaimer(body) else f"{body.rstrip()}\n\n_{DISCLAIMER}_"
+
+
 def _write_audit(cur, note_id, user_id, action, old_status, new_status):
     cur.execute(
         """
@@ -28,20 +39,38 @@ def _write_audit(cur, note_id, user_id, action, old_status, new_status):
     )
 
 
-def create_draft(title: str, body: str, user_id: int) -> dict:
+def create_draft(title: str, body: str, user_id: int, agent_run_id: int | None = None) -> dict:
+    """Save a draft. With `agent_run_id`, note and agent run are linked in the same transaction."""
     with get_connection() as conn, conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
             "INSERT INTO notes (title, body, status, created_by) VALUES (%s, %s, 'draft', %s) RETURNING id",
-            (title, body, user_id),
+            (title, with_disclaimer(body), user_id),
         )
         note_id = cur.fetchone()["id"]
         _write_audit(cur, note_id, user_id, "create", None, "draft")
+        if agent_run_id is not None:
+            cur.execute("UPDATE agent_runs SET note_id = %s WHERE id = %s", (note_id, agent_run_id))
         return _read(cur, note_id)
 
 
 def change_status(note_id, user_id, action, from_status, to_status) -> dict:
-    """Move a note to the next status. The note and its audit row change in one transaction."""
+    """Move a note to the next status. The note and its audit row change in one transaction.
+
+    Two people are always involved: only the author submits, and somebody else publishes.
+    """
     with get_connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+        note = _read(cur, note_id)
+        is_author = note["created_by"] == user_id
+        if action == "submit" and not is_author:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the author can submit this note")
+        if action == "publish" and is_author:
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "You wrote this note, so another approver must publish it"
+            )
+        if action == "publish" and not has_disclaimer(note["body"]):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "The note must say that it is not investment advice"
+            )
         cur.execute(
             "UPDATE notes SET status = %s WHERE id = %s AND status = %s", (to_status, note_id, from_status)
         )
@@ -65,7 +94,9 @@ def update_draft(note_id: int, title: str, body: str, user_id: int) -> dict:
             raise HTTPException(
                 status.HTTP_409_CONFLICT, f"Note is '{note['status']}', only a draft can be edited"
             )
-        cur.execute("UPDATE notes SET title = %s, body = %s WHERE id = %s", (title, body, note_id))
+        cur.execute(
+            "UPDATE notes SET title = %s, body = %s WHERE id = %s", (title, with_disclaimer(body), note_id)
+        )
         _write_audit(cur, note_id, user_id, "edit", "draft", "draft")
         return _read(cur, note_id)
 

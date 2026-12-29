@@ -17,7 +17,7 @@ published only after an approver signs it off.
 |---|---|---|
 | Pipeline and ratio table (FR-M01 to M03) | No manual copying, one definition per ratio | Ratios match hand calculations; balance sheet check at 90% or more |
 | Peer dashboard (FR-M04) | A comparison in a few clicks | Charts show in under 3 seconds |
-| Assistant with citations (FR-M05) | Finds the passage without reading the whole 10-K | 80% or more of 15 test questions cited correctly |
+| Assistant with citations (FR-M05) | Finds the passage without reading the whole 10-K | 80% or more of 17 test questions answered with correct citations |
 | Peer Note Agent (FR-M06) | A first draft to edit, not an empty page | Every run stores its steps |
 | Approval (FR-M07) | Nothing goes out unchecked | 403 without the approver role; every status change in the audit log |
 
@@ -92,7 +92,7 @@ flowchart LR
 |---|---|
 | `frontend/` | React app |
 | `backend/` | API, sign-in and roles, notes, ratios |
-| `ai/` | RAG assistant, Peer Note Agent, 15 evaluation questions |
+| `ai/` | RAG assistant, Peer Note Agent, 17 evaluation questions |
 | `pipelines/` | SEC download, cleaning, ratios, quality checks, 10-K chunks |
 | `databricks/` | Bronze, Silver and Gold notebooks and the Job definition |
 | `infra/` | Database schema |
@@ -109,7 +109,11 @@ python -m pipelines.run_all --companies AAPL,MSFT --years 3 --to-year 2024
 python -m pipelines.sec_client     # check the SEC request log: speed and User-Agent
 ```
 
-The last step copies the Silver and Gold tables to local Delta tables in `pipelines/lake/`.
+The run decides which years and filings exist for its companies: older or newer ones from an earlier run are
+removed. Companies outside the run stay as they are.
+
+The last steps copy the Silver and Gold tables to local Delta tables in `pipelines/lake/` and run seven quality
+checks. If a check fails, the run ends with an error and the app shows which check it was.
 
 ## Roles
 
@@ -117,10 +121,13 @@ The last step copies the Silver and Gold tables to local Delta tables in `pipeli
 |---|---|---|
 | Compare, ask, read notes | Yes | Yes |
 | Create, edit and submit own notes | Yes | Yes |
-| Publish or reject | No (403) | Yes |
+| Submit or edit a note of somebody else | No (403) | No (403) |
+| Publish or reject a note of somebody else | No (403) | Yes |
+| Publish an own note | No (403) | No (403) |
 
 The server checks every rule. The menu only hides what a role cannot use. Each create, edit, submit, publish
-and reject is written to `audit_log`.
+and reject is written to `audit_log`. A note without the "not investment advice" sentence gets it on saving,
+and cannot be published without it.
 
 ## Tests
 
@@ -162,14 +169,19 @@ The raw files are too large for Git. `pipelines/sample/` has a small part of App
 - A fiscal year is named after the year it ends in. Oracle's ends in May, Apple's in September.
 - When a company reports a value twice, the latest filing wins.
 - "Debt to equity" uses total liabilities, not only borrowings.
+- Intel's 10-K has no item numbers, so its sections are found by chapter heading. IBM's MD&A comes from the
+  annual report that is Exhibit 13 of the same filing.
 - Out of scope: quarterly data, share prices, forecasts, buy or sell advice, and companies outside the ten.
 
 ## Known limits
 
-- Intel's 10-K does not use standard "Item 1A" headings, so the assistant has no Intel text.
-- IBM's Item 7 only points to its Annual Report, so IBM has risk factors but no MD&A text.
 - The model runs on the CPU: an answer takes about a minute, a note takes a few minutes.
-- Automatic RAG scoring checks where a citation points, not whether the sentence is true.
+- Automatic RAG scoring checks the filing, the figures and expected facts. It cannot prove that a sentence is
+  true, so the results also have a column for a human check.
+- The expected facts of questions 1, 2 and 9 were corrected after reading the filings again: they named a detail
+  that the question does not ask for, or a detail of an older filing. The search was improved on these questions too,
+  so the score is not a test on unseen questions.
+- Liabilities / equity is empty for a year with negative equity.
 
 ## Credits
 
