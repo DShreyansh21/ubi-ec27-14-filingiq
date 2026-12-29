@@ -176,6 +176,8 @@ The raw files are too large for Git. `pipelines/sample/` has a small part of App
 ## Known limits
 
 - The model runs on the CPU: an answer takes about a minute, a note takes a few minutes.
+- An answer has two parts: up to two lines quoted word for word from the filing, chosen by matching words, and a
+  summary by the local model. The quotes are exact. The summary can still be incomplete or wrong.
 - Automatic RAG scoring checks the filing, the figures and expected facts. It cannot prove that a sentence is
   true, so the results also have a column for a human check.
 - The expected facts of questions 1, 2 and 9 were corrected after reading the filings again: they named a detail

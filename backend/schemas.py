@@ -151,10 +151,16 @@ class Citation(BaseModel):
     passage: str
 
 
+class Quote(BaseModel):
+    source_id: int
+    text: str
+
+
 class ChatResponse(BaseModel):
     answer: str
     grounded: bool
     citations: list[Citation]
+    quotes: list[Quote] = []  # best matching lines of the filings, word for word
     mode: Literal["llm", "search"] = "llm"
 
 

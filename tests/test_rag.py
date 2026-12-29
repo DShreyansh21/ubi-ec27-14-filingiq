@@ -414,3 +414,57 @@ def test_figure_without_a_source_is_removed():
     chunks = [make_chunk(content="Losses rose 8%."), make_chunk(content="Profit fell by $19.19 billion.")]
     answer = "Losses rose 8% [1]. Nobody expected a total of about $19.19 billion for this unit."
     assert rag_service.drop_unsupported(answer, chunks) == "Losses rose 8% [1]."
+
+
+def test_answer_carries_the_exact_line(client, analyst_headers, fake_rag):
+    fake_rag.chunks = [make_chunk(content=AWS[1]), make_chunk(content=AWS[0])]
+    fake_rag.reply = "AWS sales rose in 2025 because customer usage increased, offset by pricing changes [2]."
+    data = ask(client, analyst_headers, "What explains the change in AWS sales at Amazon?").json()
+    assert data["quotes"][0]["source_id"] == 2
+    assert data["quotes"][0]["text"] in AWS[0]
+    assert {q["source_id"] for q in data["quotes"]} <= {c["source_id"] for c in data["citations"]}
+
+
+def test_reason_of_another_thing_is_removed():
+    chunks = [make_chunk(content=AWS[1]), make_chunk(content=AWS[0])]
+    question = "What explains the change in AWS sales at Amazon?"
+    wrong = "AWS sales changed due to increased sales, offset by spending on technology infrastructure [1]."
+    right = "AWS sales growth reflects increased customer usage, partially offset by pricing changes [2]."
+    assert rag_service.is_about_something_else(wrong, question, chunks)
+    assert not rag_service.is_about_something_else(right, question, chunks)
+    assert not rag_service.is_about_something_else(wrong, "What does Amazon say about AWS?", chunks)
+
+
+def test_second_try_with_the_best_line(client, analyst_headers, fake_rag, monkeypatch):
+    """The first answer misses the point, so the model is asked again with only the best line."""
+    replies = ["Amazon also describes its general business in some detail [1].",
+               "AWS sales growth reflects increased customer usage, partially offset by pricing changes [2]."]
+    prompts = []
+
+    def llm(system, user, **_):
+        prompts.append(user)
+        return replies[len(prompts) - 1]
+
+    monkeypatch.setattr(rag_service, "call_llm", llm)
+    fake_rag.chunks = [make_chunk(content=AWS[1]), make_chunk(content=AWS[0])]
+    data = ask(client, analyst_headers, "What explains the change in AWS sales at Amazon?").json()
+    assert "customer usage" in data["answer"]
+    assert len(prompts) == 2
+    assert "operating income" not in prompts[1]
+
+
+def test_no_quotes_without_an_answer(client, analyst_headers, fake_rag):
+    fake_rag.chunks = [make_chunk(content=AWS[0])]
+    fake_rag.reply = rag_service.NOT_FOUND
+    data = ask(client, analyst_headers, "What explains the change in AWS sales at Amazon?").json()
+    assert (data["answer"], data["quotes"], data["citations"]) == (rag_service.NOT_FOUND, [], [])
+
+
+@pytest.mark.parametrize("line", [
+    "$ 416,161 6 % $ 391,035 Services net sales include amortization.",
+    "nt sales and services were strong in the year.",
+    "For more on sales, see Item 7 of this report.",
+    "Sales 90,757 107,556 574,785 637,959 12 11",
+])
+def test_unreadable_lines_are_not_quoted(line):
+    assert not rag_service.is_readable(line)

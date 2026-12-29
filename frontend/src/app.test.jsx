@@ -217,3 +217,21 @@ test("failed agent runs are listed with their steps", async () => {
   expect(await screen.findByText(/^Run 7/)).toBeTruthy();
   expect(screen.getByText("Failed")).toBeTruthy();
 });
+
+test("an answer shows the quoted line next to the summary", async () => {
+  sessionStorage.setItem("filingiq_token", "t");
+  const citation = { source_id: 1, ticker: "AMZN", fiscal_year: 2025, section: "7", score: 0.7, url: "https://sec.gov", passage: "AWS sales increased 20%." };
+  start({
+    "/auth/me": () => reply({ id: 1, username: "analyst", role: "analyst" }),
+    "/companies": () => reply([]),
+    "/chat": () => reply({
+      answer: "Customers used more [1].", grounded: true, mode: "llm", citations: [citation],
+      quotes: [{ source_id: 1, text: "AWS sales increased 20%." }],
+    }),
+  }, "/assistant");
+  fireEvent.change(await screen.findByLabelText("Your question"), { target: { value: "Why did AWS grow?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  expect(await screen.findByText("From the filing")).toBeTruthy();
+  expect(screen.getByText("Summary by the AI model")).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "Show source 1" })).toHaveLength(2);
+});

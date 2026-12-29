@@ -10,6 +10,8 @@ Scoring
   Citations: EVERY citation points to the expected company and an expected 10-K section.
   Figures:   every number in a sentence is in the passage that this sentence cites, for the same year.
   Facts:     the answer contains the expected facts, which were read in the filings beforehand.
+             An answer is what the reader sees: the lines quoted from the filing and the model's summary.
+             The report also says how often the summary alone has the facts.
 - Unanswerable question: passes only when the assistant says it was not found.
 - Hit rate: share of answerable questions where retrieval found at least one expected chunk.
 
@@ -49,7 +51,8 @@ def check(expected: dict, result: dict) -> dict[str, bool]:
     """Each rule with its result. An unanswerable question has one rule."""
     if expected["ticker"] is None:
         return {"declined": not result["grounded"] and result["answer"] == rag_service.NOT_FOUND}
-    citations, answer = result["citations"], result["answer"].lower()
+    citations = result["citations"]
+    quotes = " ".join(q["text"] for q in result.get("quotes", []))
     chunks = cited_chunks(result)
     return {
         "citations": result["grounded"] and bool(citations) and all(matches(c, expected) for c in citations),
@@ -57,8 +60,12 @@ def check(expected: dict, result: dict) -> dict[str, bool]:
             rag_service.unsupported_figures(s, chunks) or rag_service.has_wrong_year(s, chunks)
             for s in rag_service.split_sentences(result["answer"])
         ),
-        "facts": all(any(word.lower() in answer for word in options) for options in expected["facts"]),
+        "facts": has_facts(expected, f"{quotes} {result['answer']}"),
     }
+
+
+def has_facts(expected: dict, text: str) -> bool:
+    return all(any(word.lower() in text.lower() for word in options) for options in expected["facts"])
 
 
 def score(expected: dict, result: dict) -> bool:
@@ -120,8 +127,22 @@ def failed_rules(row: dict) -> str:
     return "PASS" if row["passed"] else "FAIL: " + ", ".join(k for k, ok in row["checks"].items() if not ok)
 
 
+def check_quotes(questions: list[dict]):
+    """Do the quoted lines alone hold the expected facts? They do not depend on the model."""
+    for q in questions:
+        ciks, sections = rag_service.detect_filters(q["question"])
+        chunks = rag_service.complete_starts(rag_service.search_chunks(q["question"], ciks, sections))
+        lines = rag_service.key_lines(q["question"], chunks)
+        found = has_facts(q, " ".join(line for _, line in lines))
+        print(f"\n{'facts' if found else 'NO FACTS'}  {q['id']}. {q['question']}")
+        for number, line in lines:
+            source = chunks[number - 1]
+            print(f"  [{number}] {source['ticker']} FY{source['fiscal_year']}: {one_line(line)}")
+
+
 def write_report(rows: list[dict], hits: int, answerable: int):
     passed = sum(r["passed"] for r in rows)
+    own_words = sum(bool(r["ticker"]) and has_facts(r, r["answer"]) for r in rows)
     right_filing = sum(r["checks"].get("citations", False) for r in rows)
     declined = [r["passed"] for r in rows if not r["ticker"]]
     share = f"{passed}/{len(rows)} ({passed / len(rows):.0%})"
@@ -132,6 +153,7 @@ def write_report(rows: list[dict], hits: int, answerable: int):
         f"minimum score {rag_service.MIN_SCORE}",
         f"- **Passed all automatic rules: {share}**, target {TARGET:.0%}",
         f"- Citations point to the right filing: {right_filing}/{answerable}",
+        f"- Expected facts also in the model's own summary: {own_words}/{answerable}",
         f"- Unanswerable questions declined: {sum(declined)}/{len(declined)}",
         f"- Retrieval hit rate: {hits}/{answerable} ({hits / answerable:.0%})",
         f"- Median answer time: {seconds[len(seconds) // 2]:.0f} s", "",
@@ -144,7 +166,9 @@ def write_report(rows: list[dict], hits: int, answerable: int):
                      f"{failed_rules(r)} | |")
     lines += ["", "## Answers", ""]
     for r in rows:
-        lines += [f"### {r['id']}. {r['question']}", "", one_line(r["answer"]), ""]
+        lines += [f"### {r['id']}. {r['question']}", ""]
+        lines += [f"> \"{one_line(q['text'])}\" [{q['source_id']}]\n" for q in r.get("quotes", [])]
+        lines += [one_line(r["answer"]), ""]
         lines += [f"- [{c['source_id']}] {c['ticker']} FY{c['fiscal_year']} Item {c['section']}, "
                   f"score {c['score']}, {c['url']}: {one_line(c['passage'])}" for c in r["citations"]]
         if r["weak"]:
@@ -158,6 +182,7 @@ def write_report(rows: list[dict], hits: int, answerable: int):
 def main():
     parser = argparse.ArgumentParser(description="Evaluate the RAG assistant.")
     parser.add_argument("--retrieval-only", action="store_true", help="Skip the LLM")
+    parser.add_argument("--quotes", action="store_true", help="Check only the quoted lines, no LLM, seconds")
     parser.add_argument("--ids", help="Comma-separated question numbers to look at in detail")
     args = parser.parse_args()
 
@@ -176,7 +201,9 @@ def main():
         if not hit:
             print(f"retrieval MISS  {q['id']}. {q['question']}")
     print(f"Retrieval hit rate: {hits}/{len(answerable)}")
-    if args.retrieval_only:
+    if args.quotes:
+        check_quotes(answerable)
+    if args.retrieval_only or args.quotes:
         return
 
     rows = []

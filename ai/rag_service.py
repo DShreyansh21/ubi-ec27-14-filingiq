@@ -23,6 +23,9 @@ MIN_SCORE = 0.30
 CANDIDATES = 20  # passages looked at before duplicates are removed
 LEAD_CHARS = 500  # at most this much text is added in front of a passage that starts mid-sentence
 MAX_LINE_CHARS = 600
+MAX_DIGITS = 0.10  # a line with more digits than this is a table row, not a sentence
+SHORT_SUBJECT = 4  # "This growth", "The sales growth": the line before says what grew
+MIN_COVER = 0.4  # an answer with less of the best line than this is asked for again
 SMALL = set(
     "what why how do does did is are the in of to on and or a an its their at for by other say".split()
 )
@@ -186,6 +189,7 @@ def join_passages(before: str, text: str) -> str:
     return lead[start:] + text
 
 
+ASKS_CAUSE = re.compile(r"\b(?:why|drove|drives?|explains?|caused?)\b", re.IGNORECASE)
 CAUSE = re.compile(r"\b(?:driven|due to|reflect\w*|because|resulted from|led by)\b", re.IGNORECASE)
 
 
@@ -204,24 +208,77 @@ def key_lines(question: str, chunks: list[dict], count: int = 2) -> list[tuple[i
     """
     asked = _word_list(search_text(question))
     wanted, pairs = set(asked), set(zip(asked, asked[1:]))
-    asks_cause = bool(re.search(r"\b(?:why|drove|drives?|explains?|caused?)\b", question, re.IGNORECASE))
+    asks_cause = bool(ASKS_CAUSE.search(question))
     scored = []
     for number, chunk in enumerate(chunks, start=1):
         sentences = split_sentences(chunk["content"])
         for first, second in zip(sentences, [*sentences[1:], ""]):
-            line = f"{first} {second}".strip()
-            line = line if len(line) <= MAX_LINE_CHARS else first
+            line = first
+            if asks_cause and not CAUSE.search(first) and CAUSE.search(second):
+                if len(_word_list(CAUSE.split(second, maxsplit=1)[0])) <= SHORT_SUBJECT:
+                    line = f"{first} {second}"  # "Sales rose 20%. The growth reflects ..."
             words = _word_list(CAUSE.split(first)[0] if asks_cause else first)
-            points = len(wanted & set(words)) + 2 * len(pairs & set(zip(words, words[1:])))
+            together = len(pairs & set(zip(words, words[1:])))
+            points = len(wanted & set(words)) + 2 * together
+            if asks_cause and not together:
+                continue  # a reason, but for something else
             points += 2 if asks_cause and CAUSE.search(line) else 0
-            # "For additional information, see Item 7" matches the words but says nothing
-            if points >= 2 and len(line) <= MAX_LINE_CHARS and not re.search(r"\bItem \d", line):
-                scored.append((points, number, line))
-    best = []
-    for _, number, line in sorted(scored, key=lambda s: (-s[0], s[1])):
-        if len(best) < count and all(line[:60] not in other for _, other in best):
+            line = line.lstrip("\u2022\u25e6\u25aa ")
+            if points >= 2 and is_readable(line):
+                scored.append((points, chunk.get("fiscal_year") or 0, number, line))
+    if asks_cause:  # a line without a reason does not answer "why", unless there is nothing else
+        scored = [s for s in scored if CAUSE.search(s[3])] or scored
+    best, top = [], max((s[0] for s in scored), default=0)
+    # For equal lines the newest filing comes first
+    for points, _, number, line in sorted(scored, key=lambda s: (-s[0], -s[1], s[2])):
+        is_new = all(line[-60:] not in other and other[-60:] not in line for _, other in best)
+        if len(best) < count and points >= 0.7 * top and is_new:
             best.append((number, line))
     return best
+
+
+def is_readable(line: str) -> bool:
+    """A sentence that can be quoted. Not a table row, a cut-off start or "see Item 7 for more"."""
+    digits = len(re.findall(r"\d", line))
+    return (
+        len(line) <= MAX_LINE_CHARS
+        and digits <= MAX_DIGITS * len(line)
+        and not re.match(r"[^A-Z\"\u201c]", line)
+        and not re.search(r"\bItem \d", line)
+    )
+
+
+def share_of(line: str, answer: str) -> float:
+    """How much of the line is in the answer, by words."""
+    words = _stems(line)
+    return len(words & _stems(answer)) / len(words) if words else 1.0
+
+
+def is_about_something_else(sentence: str, question: str, chunks: list[dict]) -> bool:
+    """True when the reason in this sentence belongs to another thing than the question asks about.
+
+    "AWS sales changed due to spending on technology infrastructure": the filing gives that reason for
+    AWS operating income, not for AWS sales.
+    """
+    if not ASKS_CAUSE.search(question) or not CAUSE.search(sentence):
+        return False
+    asked = _word_list(search_text(question))
+    pairs = set(zip(asked, asked[1:]))
+    reason = _stems(MARKER.sub(" ", CAUSE.split(sentence, maxsplit=1)[1]))
+    best, subject = 0.0, ""
+    for chunk in chunks:
+        lines = split_sentences(chunk["content"])
+        for before, line in zip(["", *lines], lines):
+            if not CAUSE.search(line) or not reason:
+                continue
+            thing, cause = CAUSE.split(line, maxsplit=1)
+            share = len(reason & _stems(cause)) / len(reason)
+            if share > best:
+                # "This growth reflects": the line before names the thing
+                short = len(_word_list(thing)) <= SHORT_SUBJECT
+                best, subject = share, f"{before} {thing}" if short else thing
+    words = _word_list(subject)
+    return best >= MIN_SHARE and not pairs & set(zip(words, words[1:]))
 
 
 def split_grouped_citations(answer: str) -> str:
@@ -539,35 +596,47 @@ def answer_question(question, ciks=None, sections=None, top_k=DEFAULT_TOP_K) -> 
         return {"answer": NOT_FOUND, "grounded": False, "citations": []}
 
     chunks = complete_starts(chunks)
-    context = "\n\n".join(
-        f"[{i}] ({source_label(c)})\n{c['content']}" for i, c in enumerate(chunks, start=1)
-    )
-    lines = "\n".join(f"[{number}] {line}" for number, line in key_lines(question, chunks))
-    hint = f"\n\nLines that match the question best:\n{lines}" if lines else ""
+    lines = key_lines(question, chunks)
+    answer = ask_model(question, chunks, lines)
+    # Second try with the best lines only. A small model answers better from one line than from three pages.
+    if lines and (answer or ciks) and share_of(lines[0][1], answer) < MIN_COVER:
+        second = ask_model(question, chunks, lines, only_lines=True)
+        if share_of(lines[0][1], second) > share_of(lines[0][1], answer):
+            answer = second
+    if not answer:
+        return {"answer": NOT_FOUND, "grounded": False, "citations": []}
+
+    used = {int(n) for n in MARKER.findall(answer) if 1 <= int(n) <= len(chunks)}
+    # Remove markers that point to a source that does not exist.
+    answer = re.sub(r"\s?\[(\d+)\]", lambda m: m.group(0) if int(m.group(1)) in used else "", answer)
+    # The best lines go to the reader word for word, next to the model's summary.
+    quotes = [{"source_id": number, "text": line} for number, line in lines] if used else []
+    used |= {q["source_id"] for q in quotes}
+    citations = [citation(i, chunks[i - 1]) for i in sorted(used)]
+    return {"answer": answer, "grounded": bool(citations), "citations": citations, "quotes": quotes}
+
+
+def ask_model(question: str, chunks: list[dict], lines: list[tuple[int, str]], only_lines=False) -> str:
+    """One model call plus all checks. An empty string means that nothing usable came back."""
+    if only_lines:
+        sources = [(number, line) for number, line in lines]
+        hint = ""
+    else:
+        sources = [(i, c["content"]) for i, c in enumerate(chunks, start=1)]
+        hint = "\n".join(f"[{number}] {line}" for number, line in lines)
+        hint = f"\n\nLines that match the question best:\n{hint}" if lines else ""
+    context = "\n\n".join(f"[{n}] ({source_label(chunks[n - 1])})\n{text}" for n, text in sources)
     try:
         answer = call_llm(SYSTEM_PROMPT, f"Sources:\n{context}{hint}\n\nQuestion: {question}")
     except requests.RequestException:
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE, LLM_DOWN
-        )
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, LLM_DOWN)
 
     # The model sometimes gives a real answer and still adds the "not found" sentence.
     answer = re.sub(re.escape(NOT_FOUND.rstrip(".")) + r"\.?", "", answer, flags=re.IGNORECASE).strip()
-    if len(_words(answer)) < 5:
-        return {"answer": NOT_FOUND, "grounded": False, "citations": []}
     answer = split_grouped_citations(remove_list_numbers(answer))
-    answer = correct_citations(answer, chunks)
-    answer = drop_unsupported(answer, chunks)
-    if len(_words(answer)) < 5:
-        return {"answer": NOT_FOUND, "grounded": False, "citations": []}
-
-    used = sorted({int(n) for n in re.findall(r"\[(\d+)\]", answer) if 1 <= int(n) <= len(chunks)})
-    # Remove markers that point to a source that does not exist.
-    answer = re.sub(
-        r"\s?\[(\d+)\]", lambda m: m.group(0) if int(m.group(1)) in used else "", answer
-    )
-    citations = [citation(i, chunks[i - 1]) for i in used]
-    return {"answer": answer, "grounded": bool(citations), "citations": citations}
+    answer = drop_unsupported(correct_citations(answer, chunks), chunks)
+    answer = " ".join(s for s in split_sentences(answer) if not is_about_something_else(s, question, chunks))
+    return answer if len(_words(answer)) >= 5 else ""
 
 
 if __name__ == "__main__":

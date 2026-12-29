@@ -269,6 +269,10 @@ mark { background: var(--mark); color: var(--ink); padding: .1em 0; }
 .turn { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 1.25rem; margin-bottom: 1rem; }
 .question { font-size: 1.1rem; margin-bottom: .9rem; }
 .answer { white-space: pre-line; }
+.quotes { margin: 0 0 1.25rem; }
+.quotes figcaption { font-weight: 600; margin-bottom: .4rem; }
+.quotes blockquote { margin: 0 0 .6rem; padding-left: .9rem; border-left: 3px solid var(--accent); overflow-wrap: anywhere; }
+.quotes .answer { margin: 0; }
 .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.75rem; }
 .split .answer { font-size: 1.05rem; line-height: 1.7; }
 .cite { font: inherit; font-size: .8em; font-weight: 600; min-width: 1.7em; padding: .05em .35em; margin: 0 .1em; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--raised); color: var(--accent); cursor: pointer; }
