@@ -66,7 +66,9 @@ function Note({ note, reload }) {
     }
   }
   const move = (action) => run(() => post(`/notes/${note.id}/${action}`));
+  const isAuthor = note.created_by === user.id;
   const mayApprove = user.role === "approver" && note.status === "pending_approval";
+  const maySubmit = isAuthor && note.status === "draft";
 
   return (
     <>
@@ -90,29 +92,34 @@ function Note({ note, reload }) {
         ) : (
           <>
             <NoteBody text={note.body} />
-            {(note.status === "draft" || mayApprove) && (
+            {(maySubmit || mayApprove) && (
               <div className="actions">
-                {note.status === "draft" && (
-                  <button type="button" className="button primary" disabled={busy} onClick={() => move("submit")}>
-                    Submit for approval
-                  </button>
-                )}
-                {note.status === "draft" && note.created_by === user.id && (
-                  <button type="button" className="button" onClick={() => setEditing(true)}>
-                    Edit
-                  </button>
+                {maySubmit && (
+                  <>
+                    <button type="button" className="button primary" disabled={busy} onClick={() => move("submit")}>
+                      Submit for approval
+                    </button>
+                    <button type="button" className="button" onClick={() => setEditing(true)}>
+                      Edit
+                    </button>
+                  </>
                 )}
                 {mayApprove && (
                   <>
-                    <button type="button" className="button primary" disabled={busy} onClick={() => move("publish")}>
-                      Publish
-                    </button>
+                    {!isAuthor && (
+                      <button type="button" className="button primary" disabled={busy} onClick={() => move("publish")}>
+                        Publish
+                      </button>
+                    )}
                     <button type="button" className="button danger" disabled={busy} onClick={() => move("reject")}>
                       Reject
                     </button>
                   </>
                 )}
               </div>
+            )}
+            {mayApprove && isAuthor && (
+              <p className="muted">You wrote this note, so another approver must publish it.</p>
             )}
           </>
         )}

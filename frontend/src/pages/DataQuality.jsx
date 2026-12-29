@@ -1,4 +1,5 @@
 import { Async, Empty } from "../components/States";
+import Trace from "../components/Trace";
 import { CONCEPT_LABELS, formatDate } from "../format";
 import { useApi } from "../useApi";
 
@@ -7,7 +8,8 @@ const CHECK_LABELS = {
   units_are_usd: "All values are in US dollars",
   all_concepts_present: "Every company year has all six concepts",
   balance_sheet_identity: "Assets equal liabilities plus equity (within 1%)",
-  five_years_of_ratios: "Every company has five years of ratios",
+  five_years_of_ratios: "Every company has all years of ratios, without gaps",
+  filing_sections_complete: "Risk factors and MD&A are loaded for every filing",
   revenue_positive: "Revenue is always above zero",
 };
 
@@ -24,6 +26,7 @@ function detailText(details) {
 export default function DataQuality() {
   const checks = useApi("/data-quality");
   const mapping = useApi("/concepts/mapping");
+  const failed = useApi("/agent/failed-runs");
   return (
     <>
       <h1>Data quality</h1>
@@ -31,7 +34,7 @@ export default function DataQuality() {
         <h2>Checks from the latest pipeline run</h2>
         <Async
           request={checks}
-          empty={<Empty title="No checks yet">They run at the end of the Gold step.</Empty>}
+          empty={<Empty title="No checks yet">They run at the end of the pipeline.</Empty>}
         >
           {(rows) => (
             <>
@@ -83,6 +86,22 @@ export default function DataQuality() {
               </table>
             </div>
           )}
+        </Async>
+      </section>
+      <section className="panel">
+        <h2>Agent runs without a note</h2>
+        <p className="muted">Runs that stopped before the note was saved. Open a step to see what happened.</p>
+        <Async request={failed} empty={<Empty title="Every agent run produced a note" />}>
+          {(rows) =>
+            rows.map((r) => (
+              <details key={r.run_id}>
+                <summary>
+                  Run {r.run_id}, {formatDate(r.created_at)}, {r.trace.length} steps
+                </summary>
+                <Trace steps={r.trace} />
+              </details>
+            ))
+          }
         </Async>
       </section>
     </>

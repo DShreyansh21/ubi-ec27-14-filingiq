@@ -32,6 +32,26 @@ function Waiting({ mode }) {
   return <Loading label={text} />;
 }
 
+// The best matching lines of the filings, word for word.
+function Quotes({ quotes, active, onSelect }) {
+  if (!quotes?.length) return null;
+  return (
+    <figure className="quotes">
+      <figcaption>From the filing</figcaption>
+      {quotes.map((q, i) => (
+        <blockquote key={i}>
+          <AnswerText
+            text={`\u201c${q.text}\u201d [${q.source_id}]`}
+            citations={[q]}
+            active={active}
+            onSelect={onSelect}
+          />
+        </blockquote>
+      ))}
+    </figure>
+  );
+}
+
 // Turns [1] in the answer into a button that opens that source.
 function AnswerText({ text, citations, active, onSelect }) {
   const known = new Set(citations.map((c) => c.source_id));
@@ -110,6 +130,8 @@ function AnswerResult({ result }) {
   return (
     <div className={citations.length ? "split" : ""}>
       <div>
+        <Quotes quotes={result.quotes} active={active} onSelect={setPicked} />
+        {result.quotes?.length > 0 && <h3>Summary by the AI model</h3>}
         <AnswerText text={result.answer} citations={citations} active={active} onSelect={setPicked} />
         {result.mode === "search" && result.grounded && (
           <p className="small muted">Built by text search over every filing, with exact quotes. No AI wording.</p>

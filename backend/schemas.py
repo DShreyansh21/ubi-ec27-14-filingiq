@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class Token(BaseModel):
@@ -151,10 +151,16 @@ class Citation(BaseModel):
     passage: str
 
 
+class Quote(BaseModel):
+    source_id: int
+    text: str
+
+
 class ChatResponse(BaseModel):
     answer: str
     grounded: bool
     citations: list[Citation]
+    quotes: list[Quote] = []  # best matching lines of the filings, word for word
     mode: Literal["llm", "search"] = "llm"
 
 
@@ -162,6 +168,13 @@ class PeerNoteRequest(BaseModel):
     ciks: list[int] = Field(min_length=2, max_length=10, description="Companies to compare")
     focus: str = Field(min_length=3, max_length=300, description="What the note should be about")
     years: int = Field(3, ge=1, le=5)
+
+    @field_validator("ciks")
+    @classmethod
+    def different_companies(cls, ciks: list[int]) -> list[int]:
+        if len(set(ciks)) != len(ciks):
+            raise ValueError("Choose each company only once")
+        return ciks
 
 
 class TraceStep(BaseModel):
@@ -178,6 +191,12 @@ class TraceStep(BaseModel):
 class PeerNoteResponse(BaseModel):
     note: NoteOut
     trace: list[TraceStep]
+
+
+class FailedRunOut(BaseModel):
+    run_id: int
+    trace: list[TraceStep]
+    created_at: datetime
 
 
 class AgentRunOut(BaseModel):

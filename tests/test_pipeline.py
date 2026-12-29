@@ -4,7 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from pipelines import config, sec_client
+from backend.db import get_connection
+from pipelines import config, quality, sec_client
+from pipelines.filings_download import annual_report_link, latest_10k
+from pipelines.filings_extract import find_section
 from pipelines.run_all import plan_steps
 from pipelines.silver import derive_liabilities, extract_tags, years_to_keep
 
@@ -45,9 +48,10 @@ def test_derived_liabilities_keep_lineage():
 
 
 def test_run_all_steps():
-    assert plan_steps(True, True) == ["pipelines.silver", "pipelines.gold", "pipelines.lake"]
+    assert plan_steps(True, True) == [
+        "pipelines.silver", "pipelines.gold", "pipelines.lake", "pipelines.quality"]
     assert plan_steps(False, False)[0] == "pipelines.bronze"
-    assert plan_steps(False, False)[-2:] == ["pipelines.filings_embed", "pipelines.lake"]
+    assert plan_steps(False, False)[-3:] == ["pipelines.filings_embed", "pipelines.lake", "pipelines.quality"]
 
 
 def test_companies_and_years_can_be_chosen(monkeypatch):
@@ -104,3 +108,104 @@ def test_sec_client_needs_a_contact(monkeypatch):
     monkeypatch.setenv("SEC_USER_AGENT", "python-requests")
     with pytest.raises(SystemExit):
         sec_client.user_agent()
+
+
+LONG = "The company could be harmed by many events. " * 60
+
+
+def test_section_with_item_numbers():
+    text = f"Item 1A. Risk Factors 5\nItem 1B. x\nItem 1A. Risk Factors\n{LONG}\nItem 1B. Unresolved"
+    content, way = find_section("1A", text)
+    assert way == "items"
+    assert content.count("could be harmed") == 60  # the chapter, not the table of contents
+
+
+def test_section_with_plain_headings():
+    """Intel: chapters have a heading but no item number."""
+    text = (
+        "Management's Discussion and Analysis\n14\nRisk Factors\n31\nSales and Marketing\n45\n"
+        f"Management's Discussion and Analysis\nMDA {LONG}\nRisk Factors and Other Key Information\n"
+        f"Risk Factors\nRISK {LONG} See the risk factors above.\nSales and Marketing\nMore text"
+    )
+    risks, risks_way = find_section("1A", text)
+    discussion, discussion_way = find_section("7", text)
+    assert (risks_way, discussion_way) == ("headings", "headings")
+    assert "RISK" in risks and "MDA" not in risks
+    assert "MDA" in discussion and "RISK" not in discussion
+
+
+def test_discussion_in_the_annual_report_exhibit():
+    """IBM: Item 7 only refers to the annual report, which is Exhibit 13."""
+    text = ("Item 7. Management's Discussion and Analysis: Refer to pages 6 to 38 of the Annual Report.\n"
+            "Item 7A. Market Risk")
+    exhibit = f"MANAGEMENT DISCUSSION\nManagement Discussion\n{LONG}\nReport of Management\nother"
+    assert find_section("7", text, exhibit)[1] == "exhibit"
+    assert find_section("7", text) == ("", "missing")
+
+
+def test_annual_report_link():
+    row = b"<tr><td>(13)</td><td>Annual Report to Security Holders</td><td><a href='%s'>13</a></td></tr>"
+    assert annual_report_link(b"<table>" + row % b"ibm_d2.htm" + b"</table>") == "ibm_d2.htm"
+    assert annual_report_link(b"<table>" + row % b"https://sec.gov/old.htm" + b"</table>") is None
+    assert annual_report_link(b"<p>nothing</p>") is None
+
+
+def test_last_year_also_limits_the_filings():
+    recent = {"form": ["10-K", "10-Q", "10-K", "10-K"], "accessionNumber": list("abcd"),
+              "primaryDocument": list("abcd"),
+              "reportDate": ["2025-12-31", "2025-09-30", "2024-12-31", "2023-12-31"]}
+    found = latest_10k({"filings": {"recent": recent}}, 2, to_year=2024)
+    assert [f["accession_number"] for f in found] == ["c", "d"]
+
+
+@pytest.fixture
+def rollback():
+    """Change data freely: everything is undone after the test."""
+    conn = get_connection()
+    with conn.cursor() as cur:
+        yield cur
+    conn.rollback()
+    conn.close()
+
+
+def checks(cur, **options):
+    return {name: (passed, details) for name, passed, details in quality.run_quality_checks(cur, **options)}
+
+
+def test_quality_passes_on_complete_data(rollback):
+    assert all(passed for passed, _ in checks(rollback).values())
+
+
+def test_missing_section_fails_the_check(rollback):
+    rollback.execute("DELETE FROM filing_sections WHERE cik = 50863 AND section = '1A'")
+    passed, details = checks(rollback)["filing_sections_complete"]
+    assert not passed
+    assert "INTC 1A: 0 of 2" in details["missing"]
+    assert "filing_sections_complete" not in checks(rollback, with_filings=False)
+
+
+def test_missing_and_empty_years_fail_the_check(rollback):
+    rollback.execute(
+        "DELETE FROM ratios r WHERE cik = 320193 AND fy = (SELECT max(fy) FROM ratios WHERE cik = r.cik)"
+    )
+    rollback.execute("UPDATE ratios SET net_margin = NULL WHERE cik = 789019")
+    details = checks(rollback)["five_years_of_ratios"][1]
+    assert "AAPL: 4 of 5 years" in details["incomplete_companies"]
+    assert "MSFT: empty ratio" in details["incomplete_companies"]
+
+
+def test_failed_check_stops_the_run(monkeypatch):
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT coalesce(max(id), 0) FROM data_quality_checks")
+        last = cur.fetchone()[0]
+    failing = [("units_are_usd", False, {})]
+    monkeypatch.setattr(quality, "run_quality_checks", lambda cur, with_filings: failing)
+    try:
+        with pytest.raises(SystemExit, match="units_are_usd"):
+            quality.main()
+        with get_connection() as conn, conn.cursor() as cur:  # the result is stored all the same
+            cur.execute("SELECT passed FROM data_quality_checks WHERE id > %s", (last,))
+            assert cur.fetchall() == [(False,)]
+    finally:
+        with get_connection() as conn, conn.cursor() as cur:
+            cur.execute("DELETE FROM data_quality_checks WHERE id > %s", (last,))

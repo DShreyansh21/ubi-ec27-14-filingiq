@@ -10,7 +10,7 @@ import random
 
 from backend.db import get_connection
 from backend.reference import TICKER_BY_CIK
-from pipelines import gold
+from pipelines import gold, quality
 
 YEARS = range(2020, 2026)  # 6 years of facts -> 5 years of ratios
 
@@ -49,15 +49,17 @@ def main():
                         "VALUES (%s, %s, 'USD', %s, 'FY', %s, '10-K', 'synthetic')",
                         (cik, concept, fy, value),
                     )
-            for section in ("1A", "7"):
-                for chunk in range(3):
-                    cur.execute(
-                        "INSERT INTO filing_sections (cik, accession_number, fiscal_year, section, "
-                        "chunk_index, content, embedding) VALUES (%s, %s, 2025, %s, %s, %s, %s::vector)",
-                        (cik, f"{cik:010d}-25-000001", section, chunk,
-                         f"Synthetic {ticker} text for item {section}, part {chunk}.", fake_vector(rng)),
-                    )
+            for fy in (2024, 2025):
+                for section in ("1A", "7"):
+                    for chunk in range(3):
+                        cur.execute(
+                            "INSERT INTO filing_sections (cik, accession_number, fiscal_year, section, "
+                            "chunk_index, content, embedding) VALUES (%s, %s, %s, %s, %s, %s, %s::vector)",
+                            (cik, f"{cik:010d}-{fy % 100}-000001", fy, section, chunk,
+                             f"Synthetic {ticker} text for item {section}, part {chunk}.", fake_vector(rng)),
+                        )
     gold.main()
+    quality.main()
 
 
 if __name__ == "__main__":

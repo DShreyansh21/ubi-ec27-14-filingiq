@@ -27,6 +27,7 @@ from psycopg.types.json import Jsonb
 from ai import rag_service
 from backend.db import get_connection
 from backend.services import notes_service, ratios_service
+from backend.services.notes_service import DISCLAIMER
 
 logger = logging.getLogger("filingiq.agent")
 
@@ -37,8 +38,6 @@ TIMEOUT_SECONDS = float(os.getenv("AGENT_TIMEOUT_SECONDS", "420"))
 PREVIEW_CHARS = 2000
 MAX_SOURCES = 10
 SOURCE_CHARS = 450
-
-DISCLAIMER = "This note is for informational purposes only and is not investment advice."
 
 # metric -> (label, True when a higher value ranks first)
 METRICS = {
@@ -77,7 +76,8 @@ class AgentToolError(Exception):
 class AgentRun:
     """Holds the trace and enforces the step and time limits for one run."""
 
-    def __init__(self):
+    def __init__(self, run_id: int):
+        self.id = run_id
         self.trace: list[dict] = []
         self.started = time.monotonic()
 
@@ -192,9 +192,9 @@ def merge_sources(old: list[dict], new: list[dict]) -> list[dict]:
     return [{**source, "source_id": i} for i, source in enumerate(merged, start=1)]
 
 
-def save_note_draft(title: str, body: str, user_id: int) -> dict:
-    """Save as draft. The agent has no tool that can submit or publish."""
-    return notes_service.create_draft(title, body, user_id)
+def save_note_draft(title: str, body: str, user_id: int, run_id: int) -> dict:
+    """Save as draft, linked to its run. The agent has no tool that can submit or publish."""
+    return notes_service.create_draft(title, body, user_id, run_id)
 
 
 # ---------- Text helpers ----------
@@ -390,7 +390,8 @@ def write_note(state: AgentState, title: str) -> dict:
         summaries.append(text)
         warnings += unknown
     body = build_body(state["focus"], state["companies"], state["rankings"], sources, summaries, warnings)
-    note = save_note_draft(title, body, state["user_id"])
+    save_trace(run.id, run.trace)  # the steps so far, before the note exists
+    note = save_note_draft(title, body, state["user_id"], run.id)
     return {**note, "unverified_figures": warnings}
 
 
@@ -448,9 +449,26 @@ GRAPH = build_graph()
 
 
 # ---------- Run + trace storage ----------
-def save_trace(note_id: int | None, trace: list[dict]):
+def start_run() -> int:
+    """Store the run before the first step, so that every run leaves a record, also after a crash."""
     with get_connection() as conn, conn.cursor() as cur:
-        cur.execute("INSERT INTO agent_runs (note_id, trace) VALUES (%s, %s)", (note_id, Jsonb(trace)))
+        cur.execute("INSERT INTO agent_runs (trace) VALUES (%s) RETURNING id", (Jsonb([]),))
+        return cur.fetchone()[0]
+
+
+def save_trace(run_id: int, trace: list[dict]):
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE agent_runs SET trace = %s WHERE id = %s", (Jsonb(trace), run_id))
+
+
+def list_failed_runs(limit: int) -> list[dict]:
+    """Runs that ended without a note, newest first. Their steps show what went wrong."""
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            "SELECT id, trace, created_at FROM agent_runs WHERE note_id IS NULL ORDER BY id DESC LIMIT %s",
+            (limit,),
+        )
+        return [{"run_id": r[0], "trace": r[1], "created_at": r[2]} for r in cur.fetchall()]
 
 
 def get_trace(note_id: int) -> dict:
@@ -468,15 +486,14 @@ def get_trace(note_id: int) -> dict:
 def run_peer_note(ciks: list[int], focus: str, years: int, user_id: int) -> dict:
     ciks = list(dict.fromkeys(ciks))
     names = ", ".join(ratios_service.get_company_ratios(cik)["ticker"] for cik in ciks)  # 404 if unknown
-    run = AgentRun()
-    note = None
+    run = AgentRun(start_run())
     try:
         result = GRAPH.invoke(
             {"run": run, "ciks": ciks, "names": names, "focus": focus, "years": years, "user_id": user_id,
              "rankings": {}, "sources": [], "searches": 0, "queries": [], "log": []},
             {"recursion_limit": 2 * MAX_STEPS + 4},
         )
-        note = {**result["note"], "by_agent": True}
+        return {"note": {**result["note"], "by_agent": True}, "trace": run.trace}
     except (AgentLimitError, GraphRecursionError, requests.Timeout) as exc:
         raise HTTPException(status.HTTP_504_GATEWAY_TIMEOUT, f"Agent limit reached: {exc}")
     except requests.RequestException:
@@ -485,5 +502,4 @@ def run_peer_note(ciks: list[int], focus: str, years: int, user_id: int) -> dict
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Agent stopped: {exc}")
     finally:
         # Failed runs are stored too (note_id stays NULL), so they can be investigated.
-        save_trace(note["id"] if note else None, run.trace)
-    return {"note": note, "trace": run.trace}
+        save_trace(run.id, run.trace)

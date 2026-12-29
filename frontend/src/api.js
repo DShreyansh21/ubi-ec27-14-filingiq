@@ -1,5 +1,6 @@
 // Every call to the backend goes through this file.
-export const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:8000").replace(/\/$/, "");
+// The address comes from VITE_API_URL: .env.development for `npm run dev`, a build argument in Docker.
+export const API_URL = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
 const TOKEN_KEY = "filingiq_token";
 let onUnauthorized = () => {};
@@ -30,6 +31,7 @@ async function errorMessage(response) {
 }
 
 async function send(path, options = {}) {
+  if (!API_URL) throw new ApiError("VITE_API_URL is not set. See frontend/.env.example.", 0);
   const token = getToken();
   const headers = { ...options.headers };
   if (token) headers.Authorization = `Bearer ${token}`;

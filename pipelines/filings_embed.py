@@ -1,6 +1,6 @@
 """Chunk Item 1A/7 text, embed with all-MiniLM-L6-v2, load into filing_sections.
 Run from repo root: python -m pipelines.filings_embed
-Idempotent: old chunks of a filing+section are replaced."""
+Idempotent: old chunks of a filing+section are replaced, and filings outside this run are removed."""
 import json
 import os
 import re
@@ -13,6 +13,7 @@ from sentence_transformers import SentenceTransformer  # noqa: E402
 from backend.db import get_connection  # noqa: E402
 
 SECTIONS_PATH = Path("pipelines/raw/filings/sections.json")
+MANIFEST_PATH = SECTIONS_PATH.with_name("manifest.json")
 MODEL_NAME = "all-MiniLM-L6-v2"
 CHUNK_CHARS = 1000
 OVERLAP_CHARS = 150
@@ -45,6 +46,11 @@ def main():
 
     with get_connection() as conn:
         with conn.cursor() as cur:
+            manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+            cur.execute(
+                "DELETE FROM filing_sections WHERE cik = ANY(%s) AND NOT accession_number = ANY(%s)",
+                (list({f["cik"] for f in manifest}), [f["accession_number"] for f in manifest]),
+            )
             for s in sections:
                 chunks = chunk_text(s["content"])
                 vectors = model.encode(chunks, batch_size=64, normalize_embeddings=True)

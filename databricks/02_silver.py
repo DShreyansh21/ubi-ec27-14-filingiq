@@ -143,18 +143,45 @@ PATTERNS = {
 }
 
 
-def extract_sections(raw):
-    """Filing HTML -> list of (section, text). The longest match is the real section."""
+# Used when a filing has no item numbers (Intel), and for the annual report exhibit (IBM)
+HEADINGS = {
+    "1A": (
+        r"^[ ]*Risk Factors[ ]*$",
+        r"^[ ]*(?:Sales and Marketing|Other Key Information|Unresolved Staff Comments|Cybersecurity)[ ]*$",
+    ),
+    "7": (
+        r"^[ ]*Management['’]s Discussion and Analysis[ ]*$",
+        r"^[ ]*Risk Factors(?: and Other Key Information)?[ ]*$",
+    ),
+}
+EXHIBIT_7 = (r"^[ ]*Management Discussion[ ]*$", r"^[ ]*Report of Management[ ]*$")
+
+
+def html_to_text(raw):
     text = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", raw)
     text = html_lib.unescape(re.sub(r"(?s)<[^>]+>", "\n", text)).replace("\xa0", " ")
-    text = re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text))
-    found = []
-    for section, (start_pattern, end_pattern) in PATTERNS.items():
-        end_re, best = re.compile(end_pattern, re.IGNORECASE), ""
-        for start in re.finditer(start_pattern, text, re.IGNORECASE):
-            end = end_re.search(text, start.end())
-            if end and end.start() - start.start() > len(best):
-                best = text[start.start():end.start()].strip()
+    return re.sub(r"\n\s*\n+", "\n\n", re.sub(r"[ \t]+", " ", text))
+
+
+def longest(text, patterns, flags):
+    """The longest text between a start and the next end. A table of contents gives only short ones."""
+    end_re, best = re.compile(patterns[1], flags), ""
+    for start in re.finditer(patterns[0], text, flags):
+        end = end_re.search(text, start.end())
+        if end and end.start() - start.start() > len(best):
+            best = text[start.start():end.start()].strip()
+    return best
+
+
+def extract_sections(raw, exhibit):
+    """Filing HTML -> list of (section, text). The next way is used only when the one before finds nothing."""
+    text, found = html_to_text(raw), []
+    for section in PATTERNS:
+        best = longest(text, PATTERNS[section], re.IGNORECASE)
+        if len(best) < MIN_CHARS:
+            best = longest(text, HEADINGS[section], re.MULTILINE)
+        if len(best) < MIN_CHARS and section == "7" and exhibit:
+            best = longest(html_to_text(exhibit), EXHIBIT_7, re.MULTILINE)
         if len(best) >= MIN_CHARS:
             found.append((section, best))
     return found
@@ -164,7 +191,7 @@ extract_udf = F.udf(extract_sections, "array<struct<section:string,content:strin
 
 sections = (
     spark.table(f"{db}.bronze_filings")
-    .withColumn("s", F.explode(extract_udf("raw_html")))
+    .withColumn("s", F.explode(extract_udf("raw_html", "exhibit_html")))
     .select("cik", "ticker", "fiscal_year", "accession_number", "url", "s.section", "s.content")
     .withColumn("characters", F.length("content"))
 )
